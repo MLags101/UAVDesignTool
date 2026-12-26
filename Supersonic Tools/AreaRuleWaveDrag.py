@@ -20,7 +20,10 @@ TOOL_METADATA = {
         "Cross-sectional area distribution, slender-body (Eminton-Lord) wave drag "
         "and comparison with the Sears-Haack minimum; shows where to area-rule."
     ),
-    "inputs": jet_inputs.GEOMETRY_INPUTS + [
+    # This tool computes E_WD from the area distribution, so it takes neither
+    # the E_WD estimate nor miscellaneous drag.
+    "inputs": [spec for spec in jet_inputs.GEOMETRY_INPUTS
+               if spec["key"] not in ("e_wd", "cd_misc")] + [
         {"key": "area_file", "label": "Area Distribution CSV (optional)", "type": "file",
          "help": "Two columns x (m), area (m^2), header row allowed. Overrides the geometry."},
     ],

@@ -12,6 +12,11 @@ a = Analysis(
         # Shipped as source so it can be copied into project Tools/ folders
         # and still run under a plain Python interpreter.
         ('uavlib', 'uavlib'),
+        # The tool library: scripts the app loads from disk at run time.
+        ('Fixed Wing Tools/*.py', 'Fixed Wing Tools'),
+        ('Multicopter Tools/*.py', 'Multicopter Tools'),
+        ('Shared Tools/*.py', 'Shared Tools'),
+        ('Supersonic Tools/*.py', 'Supersonic Tools'),
     ] + collect_data_files('pymoo') + copy_metadata('moocore') + copy_metadata('pymoo'),
     hiddenimports=['matplotlib', 'matplotlib.backends.backend_agg'] + collect_submodules('pymoo') + collect_submodules('moocore'),
     hookspath=[],

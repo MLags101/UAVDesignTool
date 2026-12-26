@@ -9,8 +9,6 @@ stability band. Handles conventional tailplanes, canards and tailless wings.
 All longitudinal positions are measured aft from the wing root leading edge.
 """
 
-import math
-
 from uavlib import aero, geometry, report, units
 
 TOOL_METADATA = {
@@ -31,25 +29,26 @@ TOOL_METADATA = {
         {"key": "taper", "label": "Wing Taper Ratio", "type": "number",
          "default": "1.0", "min": 0.05, "max": 1.0},
         {"key": "sweep", "label": "Quarter-Chord Sweep", "unit": "deg",
-         "type": "number", "default": "0"},
+         "type": "number", "default": "0", "min": -60, "max": 60},
         {"key": "x_wing_le", "label": "Wing Root LE Position", "unit": "m",
          "type": "number", "default": "0",
          "help": "Datum. Leave at 0 to measure everything from the wing root "
                  "leading edge."},
         {"key": "tail_area", "label": "Tail / Canard Area", "unit": "m^2",
-         "type": "number", "help": "Leave blank for a tailless wing."},
+         "type": "number", "help": "Leave blank for a tailless wing.", "min": 0},
         {"key": "tail_arm", "label": "Tail Arm", "unit": "m", "type": "number",
          "help": "Wing quarter-chord to tail quarter-chord. Positive aft."},
         {"key": "tail_ar", "label": "Tail Aspect Ratio", "type": "number",
-         "default": "4.0"},
+         "default": "4.0", "min": 0.5, "max": 20},
         {"key": "tail_efficiency", "label": "Tail Efficiency", "type": "number",
          "default": "0.9",
          "help": "Dynamic pressure at the tail relative to free stream. 0.9 is "
-                 "typical; a tail in the propeller wash can exceed 1."},
+                 "typical; a tail in the propeller wash can exceed 1.",
+         "min": 0.1, "max": 1.5},
         {"key": "x_cg", "label": "Proposed CG Position", "unit": "m",
          "type": "number", "help": "Aft of the wing root LE. Blank to skip."},
         {"key": "target_sm", "label": "Target Static Margin", "unit": "fraction of MAC",
-         "type": "number", "default": "0.15"},
+         "type": "number", "default": "0.15", "min": -0.5, "max": 1},
     ],
 }
 
@@ -59,13 +58,13 @@ def run(inputs):
         config = inputs.get("config") or "Conventional tail"
         wing_area = units.positive(inputs, "wing_area", "m^2", "Wing area")
         span = units.positive(inputs, "span", "m", "Wing span")
-        taper = units.optional(inputs, "taper", "", 1.0) or 1.0
+        taper = units.optional(inputs, "taper", "", 1.0)
         sweep = units.optional(inputs, "sweep", "deg", 0.0)
         x_wing_le = units.optional(inputs, "x_wing_le", "m", 0.0)
         tail_area = units.optional(inputs, "tail_area", "m^2", 0.0)
         tail_arm = units.optional(inputs, "tail_arm", "m", 0.0)
-        tail_ar = units.optional(inputs, "tail_ar", "", 4.0) or 4.0
-        eta_tail = units.optional(inputs, "tail_efficiency", "", 0.9) or 0.9
+        tail_ar = units.positive(inputs, "tail_ar", "", "Tail aspect ratio", 4.0)
+        eta_tail = units.positive(inputs, "tail_efficiency", "", "Tail efficiency", 0.9)
         x_cg = units.parse(inputs.get("x_cg"), "m", None)
         target_sm = units.optional(inputs, "target_sm", "", 0.15)
 
@@ -77,8 +76,14 @@ def run(inputs):
         x_ac_wing = x_wing_le + wing.x_mac_le + 0.25 * wing.mac
         a_wing = aero.lift_curve_slope_3d(aspect_ratio, sweep_qc_deg=sweep)
 
-        tailless = config == "Tailless / flying wing" or tail_area <= 0 or tail_arm == 0
+        tailless = config == "Tailless / flying wing"
         is_canard = config == "Canard"
+        if not tailless and (tail_area <= 0 or tail_arm == 0):
+            missing = "area" if tail_area <= 0 else "arm"
+            return report.error(
+                f"A {'canard' if is_canard else 'conventional tail'} layout needs the "
+                f"{'canard' if is_canard else 'tail'} {missing}. Choose 'Tailless / "
+                "flying wing' if there is no tail.")
 
         r = report.Report("CG and Static Margin")
         r.section("Wing Geometry")

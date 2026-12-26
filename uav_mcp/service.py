@@ -7,7 +7,6 @@ evaluation journal. Full snapshots can still be written to a project folder.
 """
 
 import contextlib
-import glob
 import json
 import math
 import os
@@ -22,20 +21,17 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from uav_app.tool_base import ToolError, ToolManager, normalise_result  # noqa: E402
+from uav_app.tool_base import TOOL_DIRS, discover_tools, run_tool  # noqa: E402
 from uavlib.optimization import (  # noqa: E402
     StudyDefinition, evaluate, optimize, sweep, assess_uncertainty, sensitivity, template,
 )
 from uavlib.optimization.schema import MODEL_VERSION  # noqa: E402
 from uavlib.optimization.storage import StudyStore  # noqa: E402
-from uavlib.optimization.templates import FAMILY_PARAMETERS, METRICS, PARAMETERS  # noqa: E402
+from uavlib.optimization.templates import (  # noqa: E402
+    COMPONENT_KINDS, FAMILY_PARAMETERS, METRICS, PARAMETERS, SEGMENT_KINDS,
+)
 
-TOOL_DIRS = ["Fixed Wing Tools", "Multicopter Tools", "Shared Tools", "Supersonic Tools"]
 FAMILIES = tuple(FAMILY_PARAMETERS)
-SEGMENT_KINDS = {
-    "aircraft and rotorcraft": ("cruise", "hover", "climb", "descent", "transition", "manual"),
-    "supersonic": ("takeoff", "launch", "climb", "accelerate", "cruise", "descent"),
-}
 SUPERSONIC_MISSION_NOTES = (
     "Segments may set mach/end_mach instead of speed. climb goes to end_altitude (default "
     "cruise_altitude) and end_mach; accelerate goes to end_mach (default cruise_mach) at the "
@@ -46,27 +42,6 @@ SUPERSONIC_MISSION_NOTES = (
 PROPULSIONS = {"supersonic": ("turbojet", "afterburning_turbojet"),
                "other": ("electric", "fuel")}
 SOLVERS = ("differential_evolution", "slsqp")
-COMPONENT_KINDS = {
-    "motor": "max_power (shaft W); quantity counts installed motors",
-    "controller": "max_current (A per controller)",
-    "battery": "energy (J), voltage (V), resistance (ohm), min_voltage (V), max_current (A); one aggregate pack",
-    "propeller": "diameter (m); winged flight also needs efficiency_map and max_power_map ([[airspeed, value], ...])",
-    "engine": "max_power (W), fuel_flow_map ([[shaft W, kg/s], ...])",
-    "tank": "fuel_mass (kg per tank); component mass is the empty tank",
-    "main_rotor": "diameter (m), chord (m), blades (integer), rpm",
-    "lift_rotor": "diameter (m), chord (m), blades (integer), rpm",
-    "tail_rotor": "diameter (m)",
-    "transmission": "max_power (W)",
-    "lift_motor": "max_power (W per motor)",
-    "wing": "area (m^2), aspect_ratio, spar_cap_area (m^2 per cap), spar_depth (m)",
-    "frame": "arm_length, arm_diameter, arm_wall (m)",
-    "rocket_motor": "thrust_curve ([[s, N], ...]), propellant_curve ([[s, kg remaining], ...])",
-    "aerodynamics": "rocket only: cd_mach ([[Mach, CD], ...]), cp_mach ([[Mach, CP from nose m], ...])",
-    "jet_engine": ("supersonic only: sls_thrust (N, dry, per engine) with optional pressure_ratio, "
-                   "turbine_temperature (K), tt7_max (K), afterburner (bool); or deck: "
-                   "[{mach, altitude, max_thrust (N), tsfc (kg/N/s)}, ...] on a full grid. "
-                   "Component mass is the installed engine mass."),
-}
 REFERENCES = {
     "workbench": ("docs/optimization.md", "How studies, workflows, hardware records and trade studies work"),
     "methods": ("docs/optimization-methods.md", "Physics models, equations and their stated limits"),
@@ -139,8 +114,11 @@ def compact_evaluation(result, include_history=False) -> dict[str, Any]:
 
 
 def _objective_labels(definition):
-    return [f"{o.sense} {o.metric} [{METRICS.get(o.metric, '')}]".rstrip(" []")
-            for o in definition.objectives]
+    labels = []
+    for o in definition.objectives:
+        unit = METRICS.get(o.metric, "")
+        labels.append(f"{o.sense} {o.metric}" + (f" [{unit}]" if unit else ""))
+    return labels
 
 
 # ----------------------------------------------------------------- calculators
@@ -150,21 +128,10 @@ def _discover() -> dict[str, dict[str, Any]]:
         return _registry
     folders = [ROOT / name for name in TOOL_DIRS]
     folders += [Path(p) for p in os.environ.get("UAV_MCP_TOOL_DIRS", "").split(os.pathsep) if p]
-    registry = {}
-    for folder in folders:
-        for path in sorted(glob.glob(str(folder / "*.py"))):
-            identifier = Path(path).stem
-            if identifier.startswith("_") or identifier in registry:
-                continue
-            try:
-                with contextlib.redirect_stdout(sys.stderr):
-                    tool, metadata = ToolManager.load_tool_from_file(path)
-            except ToolError as exc:
-                print(f"uav-mcp: skipped {path}: {exc}", file=sys.stderr)
-                continue
-            if not metadata["category"]:
-                metadata["category"] = folder.name
-            registry[identifier] = {"tool": tool, "metadata": metadata, "path": path}
+    with contextlib.redirect_stdout(sys.stderr):
+        registry, problems = discover_tools([str(folder) for folder in folders])
+    for problem in problems:
+        print(f"uav-mcp: skipped {problem}", file=sys.stderr)
     _registry = registry
     return registry
 
@@ -225,10 +192,9 @@ def run_calculator(calculator: str, inputs: dict[str, Any] | None = None) -> dic
         values[key] = ("Yes" if value else "No") if isinstance(value, bool) else str(value)
     with _calculator_lock, contextlib.redirect_stdout(sys.stderr):
         try:
-            raw = entry["tool"].run(values)
+            result = run_tool(entry["tool"], values, meta)
         except Exception as exc:  # a tool bug must not take the server down
             raise ValueError(f"{identifier} failed: {exc}") from exc
-    result = normalise_result(raw)
     text = result["text"]
     error = text[len("Error:"):].strip() if text.startswith("Error:") else ""
     return {"id": identifier, "name": meta["name"], "ok": not error,

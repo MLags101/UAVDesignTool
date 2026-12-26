@@ -59,6 +59,32 @@ FAMILY_PARAMETERS = {
                    "cruise_mach", "cruise_altitude", "pressure_ratio", "turbine_temperature",
                    "cg_position"],
 }
+SEGMENT_KINDS = {
+    "aircraft and rotorcraft": ("cruise", "hover", "climb", "descent", "transition", "manual"),
+    "supersonic": ("takeoff", "launch", "climb", "accelerate", "cruise", "descent"),
+}
+# Hardware records: what each kind needs in its properties.
+COMPONENT_KINDS = {
+    "motor": "max_power (shaft W); quantity counts installed motors",
+    "controller": "max_current (A per controller)",
+    "battery": "energy (J), voltage (V), resistance (ohm), min_voltage (V), max_current (A); one aggregate pack",
+    "propeller": "diameter (m); winged flight also needs efficiency_map and max_power_map ([[airspeed, value], ...])",
+    "engine": "max_power (W), fuel_flow_map ([[shaft W, kg/s], ...])",
+    "tank": "fuel_mass (kg per tank); component mass is the empty tank",
+    "main_rotor": "diameter (m), chord (m), blades (integer), rpm",
+    "lift_rotor": "diameter (m), chord (m), blades (integer), rpm",
+    "tail_rotor": "diameter (m)",
+    "transmission": "max_power (W)",
+    "lift_motor": "max_power (W per motor)",
+    "wing": "area (m^2), aspect_ratio, spar_cap_area (m^2 per cap), spar_depth (m)",
+    "frame": "arm_length, arm_diameter, arm_wall (m)",
+    "rocket_motor": "thrust_curve ([[s, N], ...]), propellant_curve ([[s, kg remaining], ...])",
+    "aerodynamics": "rocket only: cd_mach ([[Mach, CD], ...]), cp_mach ([[Mach, CP from nose m], ...])",
+    "jet_engine": ("supersonic only: sls_thrust (N, dry, per engine) with optional pressure_ratio, "
+                   "turbine_temperature (K), tt7_max (K), afterburner (bool); or deck: "
+                   "[{mach, altitude, max_thrust (N), tsfc (kg/N/s)}, ...] on a full grid. "
+                   "Component mass is the installed engine mass."),
+}
 JET_PROPULSIONS = ("turbojet", "afterburning_turbojet")
 
 
@@ -153,7 +179,7 @@ def template(family="fixed_wing", workflow="requirements", propulsion="electric"
         p.update(payload=.1)
         names = ["body_diameter", "fin_area", "recovery_area"]
         segments = []
-    variables = [DesignVariable(k, p[k], p[k] * .6, p[k] * 1.6,
+    variables = [DesignVariable(k, p[k], round(p[k] * .6, 10), round(p[k] * 1.6, 10),
                                 PARAMETERS[k][0], max(p[k], .01)) for k in names]
     if workflow == "requirements" and family != "rocket":
         variables += [DesignVariable("storage_margin", p["storage_margin"], 1., 2.),

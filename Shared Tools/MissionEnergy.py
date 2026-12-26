@@ -30,9 +30,9 @@ TOOL_METADATA = {
          "help": "One per line: name, minutes, power. Power may be watts "
                  "(180 W) or a multiple of cruise (1.4x)."},
         {"key": "cruise_power", "label": "Cruise / Hover Power", "unit": "W",
-         "type": "number", "help": "Reference for the 'x' multipliers."},
+         "type": "number", "help": "Reference for the 'x' multipliers.", "min": 0},
         {"key": "cells", "label": "Battery Cells (S)", "type": "number",
-         "default": "4"},
+         "default": "4", "min": 1},
         {"key": "chemistry", "label": "Chemistry", "type": "choice",
          "choices": ["LiPo", "Li-ion", "LiHV", "LiFePO4", "NiMH"],
          "default": "LiPo"},
@@ -42,7 +42,7 @@ TOOL_METADATA = {
          "type": "number", "default": "80"},
         {"key": "reserve_minutes", "label": "Reserve", "unit": "min",
          "type": "number", "default": "3",
-         "help": "Held back at cruise power for a go-around or diversion."},
+         "help": "Held back at cruise power for a go-around or diversion.", "min": 0},
     ],
 }
 
@@ -65,7 +65,7 @@ def parse_segments(text, cruise_power):
             continue
         name = parts[0]
         try:
-            minutes = units.parse(parts[1], "", None)
+            minutes = units.minutes(parts[1])
         except units.UnitError as exc:
             errors.append(f"Line {number}: {exc}")
             continue
@@ -76,10 +76,10 @@ def parse_segments(text, cruise_power):
         power_text = parts[2].lower().replace(" ", "")
         try:
             if power_text.endswith("x"):
-                power = float(power_text[:-1]) * cruise_power
+                power = units.parse(power_text[:-1], "") * cruise_power
             else:
                 power = units.parse(parts[2], "W", None)
-        except (ValueError, units.UnitError):
+        except (ValueError, TypeError):
             errors.append(f"Line {number}: could not read the power value.")
             continue
         if power is None or power < 0:
@@ -94,7 +94,7 @@ def parse_segments(text, cruise_power):
 def run(inputs):
     try:
         text = (inputs.get("segments") or "").strip()
-        cruise_power = units.parse(inputs.get("cruise_power"), "W", None)
+        cruise_power = units.optional(inputs, "cruise_power", "W", None)
 
         if not text or not cruise_power:
             r = report.Report("Mission Energy Profile")
@@ -116,8 +116,9 @@ def run(inputs):
         cells = int(units.positive(inputs, "cells", "", "Cell count", default=4))
         chemistry = inputs.get("chemistry") or "LiPo"
         capacity = units.positive(inputs, "capacity", "Ah", "Battery capacity")
-        dod = units.fraction(inputs, "depth_of_discharge", 0.80)
-        reserve_minutes = units.optional(inputs, "reserve_minutes", "", 3.0)
+        dod = units.fraction(inputs, "depth_of_discharge", 0.80,
+                             "Usable capacity", allow_zero=False)
+        reserve_minutes = units.minutes(inputs.get("reserve_minutes"), 3.0)
 
         segments, errors = parse_segments(text, cruise_power)
         if not segments:
@@ -127,6 +128,9 @@ def run(inputs):
         usable_wh = battery.usable_energy(voltage, capacity, dod)
 
         mission_wh = sum(s["wh"] for s in segments)
+        if mission_wh <= 0:
+            return report.error("every segment uses zero power, so there is no "
+                                "mission energy to budget.")
         mission_minutes = sum(s["minutes"] for s in segments)
         reserve_wh = cruise_power * reserve_minutes / 60.0
         required_wh = mission_wh + reserve_wh
@@ -232,7 +236,7 @@ def run(inputs):
             "Energy Margin": {"value": margin_wh, "unit": "Wh"},
         }, figures=figures)
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

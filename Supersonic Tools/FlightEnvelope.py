@@ -19,7 +19,7 @@ TOOL_METADATA = {
     ),
     "inputs": jet_inputs.MASS_INPUTS + [
         {"key": "q_max", "label": "Max Dynamic Pressure", "unit": "Pa", "type": "number",
-         "default": "60000", "help": "Structural design limit."},
+         "default": "60000", "help": "Structural design limit.", "min": 1000},
         {"key": "material", "label": "Skin Material", "type": "choice",
          "choices": list(aerothermal.MATERIALS) + ["No limit"],
          "default": "Carbon/epoxy, 120 C cure"},
@@ -44,11 +44,9 @@ def run(inputs):
         weight = mass * G
 
         rows, low, high, alts = [], [], [], []
-        ceiling = None
         for h in [1000.0 * i for i in range(0, 21)]:
             env = aircraft.envelope_at(h, weight, use_ab)
             if env is None:
-                ceiling = ceiling or h
                 continue
             alts.append(h)
             low.append(env["min_mach"])
@@ -58,6 +56,16 @@ def run(inputs):
                          "yes" if env["transonic_gap"] else ""])
         if not rows:
             raise ValueError("No level flight is possible at any altitude with this thrust.")
+        # The ceiling lies between the last flyable altitude and the next one.
+        ceiling, above = alts[-1], alts[-1] + 1000.0
+        capped = ceiling >= 20000.0
+        while not capped and above - ceiling > 50.0:
+            middle = 0.5 * (ceiling + above)
+            if aircraft.envelope_at(middle, weight, use_ab):
+                ceiling = middle
+            else:
+                above = middle
+
         r = report.Report("Flight Envelope")
         r.value("Weight", weight, "N", 1)
         r.value("Skin material limit", material if limit != float("inf") else "none")
@@ -66,7 +74,8 @@ def run(inputs):
         top = max(range(len(high)), key=lambda i: high[i])
         r.value("Highest Mach", high[top], "", 2)
         r.value("  at altitude", alts[top], "m", 0)
-        r.value("Absolute ceiling (approx.)", ceiling if ceiling else alts[-1], "m", 0)
+        r.value("Absolute ceiling (approx.)", ceiling, "m", 0,
+                note="or higher; the sweep stops here" if capped else "")
         if any(row[4] == "skin temperature" for row in rows):
             r.bullet("Skin temperature limits top speed: a higher-temperature resin or metal "
                      "leading edges would open the envelope.")

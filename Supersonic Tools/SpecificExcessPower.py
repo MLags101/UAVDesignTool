@@ -22,7 +22,8 @@ TOOL_METADATA = {
          "default": "11000"},
         {"key": "use_ab", "label": "Use Afterburner", "type": "choice", "choices": ["Yes", "No"],
          "default": "Yes"},
-        {"key": "load_factor", "label": "Load Factor for Ps Map", "type": "number", "default": "1"},
+        {"key": "load_factor", "label": "Load Factor for Ps Map", "type": "number", "default": "1",
+         "min": 0.1, "max": 20},
     ] + jet_inputs.GEOMETRY_INPUTS + jet_inputs.ENGINE_INPUTS,
 }
 

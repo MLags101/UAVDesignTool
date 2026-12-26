@@ -35,17 +35,18 @@ TOOL_METADATA = {
         {"key": "wing_area", "label": "Wing Area (Sw)", "unit": "m^2", "type": "number"},
         {"key": "span", "label": "Wing Span (b)", "unit": "m", "type": "number"},
         {"key": "mac", "label": "Wing MAC", "unit": "m", "type": "number"},
-        {"key": "l_h", "label": "Horizontal Tail Arm (Lh)", "unit": "m", "type": "number"},
+        {"key": "l_h", "label": "Horizontal Tail Arm (Lh)", "unit": "m", "type": "number",
+         "min": 0},
         {"key": "l_v", "label": "Vertical Tail Arm (Lv)", "unit": "m", "type": "number",
-         "help": "Usually within a few percent of the horizontal arm."},
+         "help": "Usually within a few percent of the horizontal arm.", "min": 0},
         {"key": "vh_target", "label": "Target Vh", "type": "number",
-         "help": "Blank uses the value suggested for the aircraft type."},
+         "help": "Blank uses the value suggested for the aircraft type.", "min": 0},
         {"key": "vv_target", "label": "Target Vv", "type": "number",
-         "help": "Blank uses the value suggested for the aircraft type."},
+         "help": "Blank uses the value suggested for the aircraft type.", "min": 0},
         {"key": "s_h", "label": "Existing Horizontal Area", "unit": "m^2",
-         "type": "number", "help": "Check mode only."},
+         "type": "number", "help": "Check mode only.", "min": 0},
         {"key": "s_v", "label": "Existing Vertical Area", "unit": "m^2",
-         "type": "number", "help": "Check mode only."},
+         "type": "number", "help": "Check mode only.", "min": 0},
     ],
 }
 
@@ -74,8 +75,8 @@ def run(inputs):
         band = TYPICAL.get(aircraft, TYPICAL["Sport"])
         vh_default = sum(band["vh"]) / 2.0
         vv_default = sum(band["vv"]) / 2.0
-        vh_target = units.optional(inputs, "vh_target", "", vh_default) or vh_default
-        vv_target = units.optional(inputs, "vv_target", "", vv_default) or vv_default
+        vh_target = units.positive(inputs, "vh_target", "", "Target Vh", vh_default)
+        vv_target = units.positive(inputs, "vv_target", "", "Target Vv", vv_default)
 
         checking = mode.startswith("Check")
 
@@ -94,6 +95,9 @@ def run(inputs):
             if s_h <= 0 and s_v <= 0:
                 return report.error("Check mode needs an existing horizontal or "
                                     "vertical tail area.")
+            if (s_h > 0 and l_h <= 0) or (s_v > 0 and l_v <= 0):
+                which = "horizontal" if s_h > 0 and l_h <= 0 else "vertical"
+                return report.error(f"The {which} tail area needs its tail arm too.")
 
             r.section("Existing Tail")
             if s_h > 0 and l_h > 0:
@@ -176,7 +180,7 @@ def run(inputs):
 
         return report.result(r, outputs=outputs)
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

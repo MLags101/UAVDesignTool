@@ -4,22 +4,28 @@ Template Tool for UAV Design Organizer
 Copy this file, fill in TOOL_METADATA and run(), then import it with
 File > Import Tool Script (Ctrl+T).
 
-The module stays a plain Python module -- it can be imported and called
-directly from a script or notebook as well as from the GUI.
+The module stays a plain Python module: it can be imported and called directly
+from a script or notebook as well as from the GUI. ``uavlib`` is copied into
+every project's Tools folder, so these imports work there too.
 """
+
+from uavlib import report, units
 
 # TOOL_METADATA is required. The GUI reads it to build the input form.
 TOOL_METADATA = {
     "name": "Template Tool Name",
+    "category": "Shared / Templates",
     "description": "A short description of what this tool calculates.",
     "inputs": [
         # "key":     the dict key passed to run()            (required)
-        # "label":   text shown in the GUI                    (defaults to key)
-        # "unit":    shown next to the label, used as a hint  (optional)
-        # "default": value prefilled in the field             (optional)
-        # "help":    tooltip text                             (optional)
-        {"key": "input_1", "label": "First Input Parameter", "unit": "m/s"},
-        {"key": "input_2", "label": "Second Input Parameter", "unit": "kg",
+        # "label":   text shown in the GUI                   (defaults to key)
+        # "type":    text, number, choice or file            (defaults to text)
+        # "unit":    shown next to the label                 (optional)
+        # "default": value prefilled in the field            (optional)
+        # "min"/"max": allowed range, in the unit above      (optional)
+        # "help":    tooltip text                            (optional)
+        {"key": "speed", "label": "Airspeed", "unit": "m/s", "type": "number"},
+        {"key": "mass", "label": "Mass", "unit": "kg", "type": "number",
          "default": "1.0", "help": "Dry mass, excluding payload."},
     ],
 }
@@ -30,29 +36,25 @@ def run(inputs):
 
     Args:
         inputs (dict): keys from TOOL_METADATA["inputs"]. Every value arrives
-            as a string (possibly empty), so convert what you need.
+            as a string, possibly empty and possibly with a unit ("30 mph").
 
     Returns:
-        str: the text shown in the Output pane.
+        str or dict: text for the Output pane, or the dict that report.result()
+            builds, which adds charts and values that can be saved to a stage.
     """
     try:
-        # 1. Retrieve and convert inputs. `or 0` keeps empty fields from
-        #    raising before you can give a useful message.
-        val1 = float(inputs.get("input_1") or 0)
-        val2 = float(inputs.get("input_2") or 0)
+        # 1. Convert the inputs to SI. A blank or unreadable value raises
+        #    UnitError with a message that names the field.
+        speed = units.positive(inputs, "speed", "m/s", "Airspeed")
+        mass = units.positive(inputs, "mass", "kg", "Mass")
 
         # 2. Perform the calculation.
-        result = val1 * val2
+        energy = 0.5 * mass * speed ** 2
 
         # 3. Format the output.
-        return (
-            "--- Calculation Results ---\n"
-            f"Input 1: {val1}\n"
-            f"Input 2: {val2}\n"
-            f"Result:  {result:.4f}"
-        )
-
-    except ValueError:
-        return "Error: please enter valid numeric values."
-    except Exception as exc:
-        return f"Error executing tool: {exc}"
+        r = report.Report("Kinetic Energy")
+        r.value("Kinetic energy", energy, "J", 2)
+        return report.result(r, outputs={
+            "Kinetic Energy": {"value": energy, "unit": "J"}})
+    except units.UnitError as exc:
+        return report.error(str(exc))

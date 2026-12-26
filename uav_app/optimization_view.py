@@ -1,8 +1,6 @@
 """Desktop study editor and isolated process runner."""
-from dataclasses import asdict
 from pathlib import Path
 import json
-import os
 import sys
 import uuid
 from PyQt6.QtCore import QProcess, QTimer, Qt
@@ -10,15 +8,20 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
     QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QLineEdit,
-    QMessageBox, QFileDialog, QSpinBox, QCheckBox, QHeaderView,
-    QInputDialog, QDialog,
+    QMessageBox, QFileDialog, QSpinBox, QCheckBox, QGroupBox, QSplitter,
+    QInputDialog, QDialog, QMenu, QProgressBar,
+    QToolButton,
 )
 from uavlib.optimization import StudyDefinition, template
 from uavlib.optimization.schema import OptimizationResult, EvaluationResult
 from uavlib.optimization.storage import StudyStore, atomic_json, export_study, project_path
-from uavlib.optimization.templates import PARAMETERS, METRICS, FAMILY_PARAMETERS
+from uavlib.optimization.engine import REGISTRY
+from uavlib.optimization.templates import (PARAMETERS, METRICS, FAMILY_PARAMETERS, SEGMENT_KINDS,
+                                           COMPONENT_KINDS)
 from uavlib import units
-from .views import accent
+from .optimization_forms import SpecificationForm
+from .views import accent, set_role
+from .widgets import ChoiceDelegate, ImageLabel, SheetTable
 
 
 FAMILIES = (("Fixed wing", "fixed_wing"), ("Multirotor", "multirotor"), ("Helicopter", "helicopter"),
@@ -30,6 +33,17 @@ LAYOUTS = (("Quad X", "quad_x"), ("Quad +", "quad_plus"), ("Quad H", "quad_h"), 
            ("Y6 coaxial", "y6"), ("Octo", "octo"), ("X8 coaxial", "x8"), ("Tri", "tri"))
 SOLVERS = (("Differential evolution — global", "differential_evolution"),
            ("SLSQP — local, continuous only", "slsqp"))
+SENSES = [(">=", "The metric must be at least the limit"), ("<=", "The metric must be at most the limit"),
+          ("==", "The metric must equal the limit within the tolerance")]
+BOOLEANS = ["true", "false"]
+# Set by sizing in a requirements study, so they cannot be variables there.
+DERIVED = ("installed_power", "energy_capacity", "fuel_mass", "installed_thrust")
+SEGMENT_HELP = {
+    "cruise": "Level flight at the given speed", "hover": "Stationary flight on the rotors",
+    "climb": "Gain height", "descent": "Lose height", "transition": "Change between hover and wing-borne flight",
+    "manual": "Power given directly in the Manual power column", "takeoff": "Ground roll and lift-off",
+    "launch": "Start already flying at the given Mach or speed", "accelerate": "Gain speed at constant altitude",
+}
 PARAMETER_HELP = {
     "payload": "Mass carried in addition to the airframe, propulsion and energy store.",
     "wing_area": "Reference planform area. If this row says Variable, edit the bounds on tab 4.",
@@ -118,11 +132,14 @@ def candidate_text(candidate):
     return "\n".join(lines)
 
 
-def table(headers):
-    widget = QTableWidget(0, len(headers))
-    widget.setHorizontalHeaderLabels(headers)
-    widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    return widget
+def note(text):
+    """Explanatory text that wraps instead of being cut off."""
+    label = set_role(QLabel(text), "subtle")
+    label.setWordWrap(True)
+    return label
+
+
+table = SheetTable
 
 
 def put_rows(widget, rows):
@@ -130,6 +147,8 @@ def put_rows(widget, rows):
     for i, row in enumerate(rows):
         for j, value in enumerate(row):
             widget.setItem(i, j, QTableWidgetItem(str(value)))
+    if isinstance(widget, SheetTable):
+        widget.fit_columns()
 
 
 def rows(widget):
@@ -150,34 +169,44 @@ class OptimizationWorkspace(QWidget):
         self.run_path = None
         self.process = None
         self.loaded = template()
+        self.saved_snapshot = None
         self.layout = QVBoxLayout(self)
-        title = QLabel("Aerospace optimization workbench — engineering preview")
-        title.setToolTip("A feasible result satisfies the implemented checks. It is not an airworthiness finding.")
-        self.layout.addWidget(title)
-        self.layout.addWidget(QLabel("Review model assumptions and validity limits before applying a design."))
+        self.layout.setContentsMargins(6, 0, 0, 0)
+        self.layout.addWidget(set_role(QLabel("Optimization Workbench"), "heading"))
+        self.layout.addWidget(note(
+            "Engineering preview: a feasible result satisfies the implemented checks; it is not an "
+            "airworthiness finding. Review the assumptions and limits before applying a design."))
         toolbar = QHBoxLayout()
-        self.saved = QComboBox()
-        self.saved.setMinimumWidth(170)
-        toolbar.addWidget(self.saved)
-        for text, fn in (("Open", self.open_study), ("Save study", self.save_study),
-                         ("Duplicate", self.duplicate), ("Import JSON", self.import_study), ("Export", self.export)):
-            button = QPushButton(text)
-            button.clicked.connect(fn)
-            toolbar.addWidget(button)
+        self.saved, self.saved_runs = QComboBox(), QComboBox()
+        for label, combo, open_it, actions in (
+                ("Study", self.saved, self.open_study,
+                 (("Duplicate study", self.duplicate), ("Import study JSON…", self.import_study),
+                  ("Export study and results…", self.export))),
+                ("Run", self.saved_runs, self.open_run,
+                 (("Compare saved runs…", self.compare_runs),
+                  ("Recover interrupted run…", self.recover_run)))):
+            toolbar.addWidget(QLabel(label))
+            combo.setMinimumWidth(130)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            toolbar.addWidget(combo, 1)
+            open_button = QPushButton("Open")
+            open_button.setToolTip(f"Open the {label.lower()} selected in the list")
+            open_button.clicked.connect(open_it)
+            toolbar.addWidget(open_button)
+            if combo is self.saved:
+                save = QPushButton("Save")
+                save.setToolTip("Save the study being edited")
+                save.clicked.connect(self.save_study)
+                toolbar.addWidget(save)
+            more = QToolButton()
+            more.setText("More")
+            more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(more)
+            for text, fn in actions:
+                menu.addAction(text).triggered.connect(fn)
+            more.setMenu(menu)
+            toolbar.addWidget(more)
         self.layout.addLayout(toolbar)
-        history_bar = QHBoxLayout()
-        self.saved_runs = QComboBox()
-        history_bar.addWidget(self.saved_runs, 1)
-        open_run = QPushButton("Open saved run")
-        open_run.clicked.connect(self.open_run)
-        history_bar.addWidget(open_run)
-        compare_runs = QPushButton("Compare saved runs")
-        compare_runs.clicked.connect(self.compare_runs)
-        history_bar.addWidget(compare_runs)
-        recover_button = QPushButton("Recover interrupted run")
-        recover_button.clicked.connect(self.recover_run)
-        history_bar.addWidget(recover_button)
-        self.layout.addLayout(history_bar)
         self.tabs = QTabWidget()
         self.layout.addWidget(self.tabs, 1)
 
@@ -193,6 +222,7 @@ class OptimizationWorkspace(QWidget):
         fill_choices(self.propulsion, PROPULSIONS)
         fill_choices(self.topology, LAYOUTS)
         self.family.setToolTip("Vehicle family. Apply it with Load new template.")
+        self.family.currentIndexChanged.connect(self._match_propulsion)
         self.workflow.setToolTip("Requirements-first sizes the vehicle. Hardware-first locks parts you enter.")
         self.propulsion.setToolTip("Electric or fuel. Apply it with Load new template.")
         self.topology.setToolTip("Rotor arrangement. Coaxial layouts share disks and pay an interference penalty.")
@@ -203,58 +233,72 @@ class OptimizationWorkspace(QWidget):
         new.clicked.connect(self.new_template)
         row.addWidget(new)
         vl.addLayout(row)
-        vl.addWidget(QLabel("Changing family, workflow, or propulsion applies only when you load a new template."))
+        vl.addWidget(note("Changing family, workflow or propulsion applies only when you load a new template."))
         self.parameters = table(["Parameter ID", "Value (unit suffix accepted)", "SI unit", "Role"])
         vl.addWidget(self.parameters)
-        vl.addWidget(QLabel("Templates are conceptual assumptions. Hardware mode requires your installed parts and performance data."))
+        vl.addWidget(note("Templates are conceptual assumptions. Hardware mode requires your installed parts and performance data."))
         self.tabs.addTab(vehicle_page, "1 · Vehicle")
 
         mission_page = QWidget()
         ml = QVBoxLayout(mission_page)
-        ml.addWidget(QLabel("Mission kinds: cruise, hover, climb, descent, transition, manual. Supersonic jet: "
-                            "takeoff, launch, climb, accelerate, cruise, descent (Mach columns optional). Duration in seconds."))
+        mission_box = self._section("Mission segments", "Flown in order. Cells with ▾ open a list; numbers accept "
+                                    "units such as 10 min or 65 km/h. The Mach columns are for the supersonic jet family.")
         self.mission = table(["Name", "Kind", "Duration s", "Speed m/s", "Altitude m", "Climb m/s", "End speed m/s",
                               "End altitude m", "Manual power W", "Mach", "End Mach"])
-        ml.addWidget(self.mission)
-        self._row_buttons(ml, self.mission)
+        mission_box.layout().addWidget(self.mission)
+        buttons = self._row_buttons(mission_box.layout(), self.mission, self._new_segment)
         self.reserve = QLineEdit("0.2")
-        ml.addWidget(QLabel("Reserve fraction (0–1)"))
-        ml.addWidget(self.reserve)
-        ml.addWidget(QLabel("Requirements: metric IDs are listed on the Results page; sense is >=, <= or ==. Blank segment applies to overall metric."))
+        self.reserve.setMaximumWidth(90)
+        self.reserve.setToolTip("Share of the energy or fuel kept unused at the end, for example 0.2 or 20%")
+        buttons.addWidget(QLabel("Energy reserve"))
+        buttons.addWidget(self.reserve)
+        requirement_box = self._section("Requirements", "Limits every design must meet. Leave the segment "
+                                        "blank to test the whole mission.")
         self.requirements = table(["Metric", "Limit", "Sense", "Scale", "Tolerance", "Segment"])
-        ml.addWidget(self.requirements)
-        self._row_buttons(ml, self.requirements)
-        self.tabs.addTab(mission_page, "2 · Requirements / mission")
+        requirement_box.layout().addWidget(self.requirements)
+        self._row_buttons(requirement_box.layout(), self.requirements,
+                          lambda: ["endurance", "600", ">=", "600", "1e-6", ""])
+        ml.addWidget(self._stack(mission_box, requirement_box))
+        self.tabs.addTab(mission_page, "2 · Mission")
 
         hardware_page = QWidget()
         hl = QVBoxLayout(hardware_page)
-        hl.addWidget(QLabel("Fixed installed components. Mass is per item; position is from the model datum. Properties are SI JSON maps."))
-        self.hardware = table(["ID", "Kind", "Mass kg", "Quantity", "Position m", "Properties JSON", "Source", "Conceptual true/false"])
-        hl.addWidget(self.hardware)
-        self._row_buttons(hl, self.hardware)
-        import_curve = QPushButton("Import SI performance curve for selected component…")
+        hardware_box = self._section("Installed components", "Mass is per item; position is from the model datum. "
+                                     "Properties are SI values written as JSON; the tooltip of a kind lists what it needs.")
+        self.hardware = table(["ID", "Kind", "Mass kg", "Quantity", "Position m", "Properties JSON", "Source", "Conceptual"])
+        hardware_box.layout().addWidget(self.hardware)
+        buttons = self._row_buttons(hardware_box.layout(), self.hardware, self._new_component)
+        import_curve = QPushButton("Import performance curve…")
+        import_curve.setToolTip("Attach a CSV curve in SI units to the selected component")
         import_curve.clicked.connect(self.import_curve)
-        hl.addWidget(import_curve)
-        hl.addWidget(QLabel("Technology assumptions (editable; not manufacturer data)"))
+        buttons.addWidget(import_curve)
+        assumption_box = self._section("Technology assumptions", "Editable values, not manufacturer data.")
         self.assumptions = table(["Assumption", "Value"])
-        hl.addWidget(self.assumptions)
-        self.tabs.addTab(hardware_page, "3 · Hardware / assumptions")
+        assumption_box.layout().addWidget(self.assumptions)
+        hl.addWidget(self._stack(hardware_box, assumption_box))
+        self.tabs.addTab(hardware_page, "3 · Hardware")
 
         variables_page = QWidget()
         dl = QVBoxLayout(variables_page)
-        dl.addWidget(QLabel("Only explicitly free variables may change. Hardware-owned dimensions and capacities are locked."))
-        self.variables = table(["ID", "Initial", "Lower", "Upper", "Unit", "Scale", "Free true/false", "Integer true/false"])
-        dl.addWidget(self.variables)
-        self._row_buttons(dl, self.variables)
-        self.objectives = table(["Metric", "min / max", "Scale"])
-        dl.addWidget(self.objectives)
-        self._row_buttons(dl, self.objectives)
+        variable_box = self._section("Design variables", "Only variables marked free may change. Dimensions and "
+                                     "capacities owned by installed hardware are locked.")
+        self.variables = table(["Variable", "Initial", "Lower", "Upper", "Unit", "Scale", "Free", "Integer"])
+        variable_box.layout().addWidget(self.variables)
+        self._row_buttons(variable_box.layout(), self.variables, self._new_variable)
+        objective_box = self._section("Objectives", "One to three goals. With more than one, the result is a set of trade-offs.")
+        self.objectives = table(["Metric", "Goal", "Scale"])
+        objective_box.layout().addWidget(self.objectives)
+        self._row_buttons(objective_box.layout(), self.objectives, lambda: ["takeoff_mass", "min", "1"])
+        scenario_box = self._section("Operating scenarios", "")
         self.scenarios = table(["Scenario", "Altitude offset m", "Speed factor", "Payload delta kg"])
-        dl.addWidget(self.scenarios)
-        self._row_buttons(dl, self.scenarios)
+        scenario_box.layout().addWidget(self.scenarios)
+        self._row_buttons(scenario_box.layout(), self.scenarios,
+                          lambda: [f"Scenario {self.scenarios.rowCount() + 1}", "0", "1", "0"])
         self.robust = QCheckBox("Require every scenario to be feasible; optimize worst-case objective")
-        dl.addWidget(self.robust)
-        self.tabs.addTab(variables_page, "4 · Variables / objectives")
+        scenario_box.layout().addWidget(self.robust)
+        dl.addWidget(self._stack(variable_box, objective_box, scenario_box))
+        self.tabs.addTab(variables_page, "4 · Variables")
+        self._install_choices()
 
         run_page = QWidget()
         rl = QVBoxLayout(run_page)
@@ -273,6 +317,7 @@ class OptimizationWorkspace(QWidget):
         for label, widget in (("Evaluation budget", self.budget), ("Seed", self.seed)):
             run_row.addWidget(QLabel(label))
             run_row.addWidget(widget)
+        run_row.addStretch()
         rl.addLayout(run_row)
         self.run_buttons = []
         buttons = QHBoxLayout()
@@ -282,7 +327,7 @@ class OptimizationWorkspace(QWidget):
             button.setToolTip({
                 "evaluate": "Analyse the current design once, with no search.",
                 "optimize": "Search the free variables. Run a baseline first if you want that point on its own.",
-                "sweep": "Evaluate the grid or Latin-hypercube specification below.",
+                "sweep": "Evaluate the samples or grid described under Sweep settings.",
                 "sensitivity": "Finite-difference the metrics against each continuous free variable.",
                 "uncertainty": "Sample technology assumptions with the installed vehicle held fixed.",
             }[mode])
@@ -294,16 +339,23 @@ class OptimizationWorkspace(QWidget):
         self.cancel_button.clicked.connect(self.cancel)
         buttons.addWidget(self.cancel_button)
         rl.addLayout(buttons)
-        rl.addWidget(QLabel('Sweep/uncertainty specification (JSON). Example uncertainty: {"samples":100,"inputs":{"cd0":{"lower":0.03,"upper":0.04}}}'))
-        self.specification = QTextEdit('{"kind":"latin_hypercube","samples":25}')
-        self.specification.setMaximumHeight(110)
-        rl.addWidget(self.specification)
+        self.at_candidate = QCheckBox("Run sensitivity and uncertainty at the selected candidate")
+        self.at_candidate.setToolTip("Otherwise they use the initial values from tab 4. "
+                                     "Select a candidate on tab 6 first.")
+        self.at_candidate.setEnabled(False)
+        rl.addWidget(self.at_candidate)
+        self.specification = SpecificationForm()
+        rl.addWidget(self.specification, 3)
         self.progress = QLabel("Ready. Baseline evaluation runs before optimization.")
         self.progress.setWordWrap(True)
         rl.addWidget(self.progress)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.hide()
+        rl.addWidget(self.progress_bar)
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        rl.addWidget(self.log)
+        self.log.setPlaceholderText("Messages from the run appear here.")
+        rl.addWidget(self.log, 2)
         self.tabs.addTab(run_page, "5 · Run")
 
         result_page = QWidget()
@@ -312,7 +364,7 @@ class OptimizationWorkspace(QWidget):
         self.candidates.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.candidates.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.candidates.itemSelectionChanged.connect(self.select_result)
-        rr.addWidget(self.candidates)
+        self.candidates.setAlternatingRowColors(True)
         controls = QHBoxLayout()
         comparison = QPushButton("External comparison…")
         comparison.clicked.connect(self.external_comparison)
@@ -325,58 +377,207 @@ class OptimizationWorkspace(QWidget):
         for combo in (self.pareto_x, self.pareto_y):
             combo.addItems(["Objective 1", "Objective 2", "Objective 3"])
             combo.currentIndexChanged.connect(self.select_result)
+            combo.hide()  # only the Pareto chart has axes to choose
             controls.addWidget(combo)
         self.pareto_y.setCurrentIndex(1)
         save_plot = QPushButton("Save plot")
         save_plot.clicked.connect(self.save_plot)
         controls.addWidget(save_plot)
+        controls.addStretch()
+        controls.addWidget(QLabel("Apply to"))
         self.stage = QComboBox()
         self.stage.addItems(["Conceptual", "Preliminary", "Detail"])
         controls.addWidget(self.stage)
-        apply = QPushButton("Apply selected design…")
+        apply = accent(QPushButton("Apply design…"))
+        apply.setToolTip("Write the selected candidate's values into that stage's parameters")
         apply.clicked.connect(self.apply_selected)
         controls.addWidget(apply)
         rr.addLayout(controls)
-        self.chart = QLabel("Run a study, then select a candidate to plot it.")
-        self.chart.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.chart = ImageLabel("Run a study, then select a candidate to plot it.")
         self.chart.setMinimumHeight(170)
-        rr.addWidget(self.chart)
         self.details = QTextEdit()
         self.details.setReadOnly(True)
-        rr.addWidget(self.details)
-        self.tabs.addTab(result_page, "6 · Compare results")
+        rr.addWidget(self._stack(self.candidates, self.chart, self.details, sizes=(130, 320, 200)), 1)
+        self.tabs.addTab(result_page, "6 · Results")
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.poll)
         self.refresh_saved()
         self.load_editor(self.loaded)
 
-    def _row_buttons(self, layout, widget):
+    @staticmethod
+    def _section(title, help_text):
+        box = QGroupBox(title)
+        layout = QVBoxLayout(box)
+        if help_text:
+            layout.addWidget(note(help_text))
+        return box
+
+    @staticmethod
+    def _stack(*widgets, sizes=None):
+        """Sections above each other, with their heights adjustable."""
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        for widget in widgets:
+            splitter.addWidget(widget)
+        splitter.setChildrenCollapsible(False)
+        if sizes:
+            splitter.setSizes(list(sizes))
+        return splitter
+
+    def _row_buttons(self, layout, widget, defaults):
+        """Buttons under a table. ``defaults`` returns the cells of a new row, or None."""
         row = QHBoxLayout()
         add, remove = QPushButton("Add row"), QPushButton("Remove selected row")
-        add.clicked.connect(lambda: widget.insertRow(widget.rowCount()))
-        remove.clicked.connect(lambda: widget.removeRow(widget.currentRow()) if widget.currentRow() >= 0 else None)
+
+        def on_add():
+            values = defaults()
+            if values is None:
+                return
+            index = widget.rowCount()
+            widget.insertRow(index)
+            for column, value in enumerate(values):
+                widget.setItem(index, column, QTableWidgetItem(str(value)))
+            widget.setCurrentCell(index, 0)
+
+        def on_remove():
+            if widget.currentRow() >= 0:
+                widget.removeRow(widget.currentRow())
+
+        add.clicked.connect(on_add)
+        remove.clicked.connect(on_remove)
         row.addWidget(add)
         row.addWidget(remove)
         row.addStretch()
         layout.addLayout(row)
+        return row
+
+    def _match_propulsion(self, *_):
+        """Jet engines belong to the jet family only, and it takes nothing else."""
+        jet = self.family.currentData() == "supersonic"
+        if jet != ("turbojet" in str(self.propulsion.currentData())):
+            select_choice(self.propulsion, "afterburning_turbojet" if jet else "electric")
+
+    # ------------------------------------------------------------ choices
+    def _install_choices(self):
+        """Dropdowns for every cell that only accepts known values."""
+        for widget, column, choices in (
+                (self.mission, 1, self._segment_kinds), (self.requirements, 0, self._metrics),
+                (self.requirements, 2, lambda: SENSES), (self.requirements, 5, self._segment_names),
+                (self.hardware, 1, lambda: list(COMPONENT_KINDS.items())),
+                (self.hardware, 7, lambda: BOOLEANS), (self.variables, 0, self._variable_names),
+                (self.variables, 6, lambda: BOOLEANS), (self.variables, 7, lambda: BOOLEANS),
+                (self.objectives, 0, self._metrics), (self.objectives, 1, lambda: ["min", "max"])):
+            widget.setItemDelegateForColumn(column, ChoiceDelegate(choices, widget))
+        self.variables.itemChanged.connect(self._variable_changed)
+
+    def _segment_kinds(self):
+        group = "supersonic" if self.loaded.vehicle.family == "supersonic" else "aircraft and rotorcraft"
+        return [(kind, SEGMENT_HELP.get(kind, "")) for kind in SEGMENT_KINDS[group]]
+
+    def _metrics(self):
+        known = REGISTRY[self.loaded.vehicle.family].metrics
+        return [(key, unit or "dimensionless") for key, unit in METRICS.items() if key in known]
+
+    def _segment_names(self):
+        return [""] + [row[0] for row in rows(self.mission) if row[0]]
+
+    def _variable_names(self):
+        known = dict.fromkeys(FAMILY_PARAMETERS[self.loaded.vehicle.family] + list(self.loaded.vehicle.parameters))
+        keys = [key for key in known if not (self.loaded.workflow == "requirements" and key in DERIVED)]
+        keys += [f"component.{row[0]}.position" for row in rows(self.hardware) if row[0]]
+        return [(key, PARAMETER_HELP.get(key, "")) for key in keys]
+
+    def _variable_defaults(self, key):
+        """Unit and a starting range of 20% either side of the present value."""
+        value = self.loaded.vehicle.parameters.get(key, 1.0)
+        spread = abs(value) * 0.2 or 1.0
+        unit = "m" if key.startswith("component.") else PARAMETERS.get(key, ("",))[0]
+        return [f"{value:g}", f"{value - spread:g}", f"{value + spread:g}", unit, f"{abs(value) or 1.0:g}"]
+
+    def _variable_changed(self, item):
+        """Another variable has other units, so its old numbers cannot stay."""
+        if item.column() != 0 or self.signalsBlocked():
+            return
+        self.variables.blockSignals(True)
+        for column, value in enumerate(self._variable_defaults(item.text()), start=1):
+            self.variables.setItem(item.row(), column, QTableWidgetItem(value))
+        self.variables.blockSignals(False)
+
+    def _new_segment(self):
+        names = {row[0] for row in rows(self.mission)}
+        number = next(n for n in range(1, len(names) + 2) if f"Segment {n}" not in names)
+        return [f"Segment {number}", "cruise", "60", "0" if self.loaded.vehicle.family == "supersonic" else "18",
+                "0", "0", "", "", "", "", ""]
+
+    def _new_component(self):
+        names = {row[0] for row in rows(self.hardware)}
+        number = next(n for n in range(1, len(names) + 2) if f"part{n}" not in names)
+        return [f"part{number}", "motor", "0.1", "1", "0", "{}", "", "true"]
+
+    def _new_variable(self):
+        used = {row[0] for row in rows(self.variables)}
+        key = next((name for name, _ in self._variable_names() if name not in used), None)
+        if key is None:
+            self.error("Every parameter of this vehicle family is already a variable.")
+            return None
+        return [key, *self._variable_defaults(key), "true", "false"]
+
+    # ---------------------------------------------------------- unsaved edits
+    def _snapshot(self):
+        """What the editor holds, for telling whether it was changed."""
+        return ([rows(widget) for widget in (self.parameters, self.assumptions, self.mission, self.hardware,
+                                             self.variables, self.requirements, self.objectives, self.scenarios)],
+                self.name.text(), self.reserve.text(), self.robust.isChecked(), self.seed.value(),
+                self.budget.value(), self.solver.currentData(), self.refine.isChecked(), self.topology.currentData())
+
+    def mark_clean(self):
+        self.saved_snapshot = self._snapshot()
+
+    def has_edits(self):
+        return self._snapshot() != self.saved_snapshot
+
+    def confirm_replace(self):
+        """Offer to save an edited study; False means stay on it."""
+        if not self.has_edits():
+            return True
+        buttons = QMessageBox.StandardButton
+        reply = QMessageBox.question(
+            self, "Unsaved Study", f"The study '{self.name.text()}' has changes that are not saved. Save them first?",
+            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save)
+        if reply == buttons.Save:
+            return self.save_study() is not None
+        return reply == buttons.Discard
+
+    # ------------------------------------------------------------- saved work
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_saved()
 
     def refresh_saved(self):
-        self.saved.clear()
-        for item in self.model.data.optimization["studies"]:
-            self.saved.addItem(item["name"], item["path"])
-        self.saved_runs.clear()
-        for item in self.model.data.optimization["runs"]:
-            self.saved_runs.addItem(item["study"] + " · " + item["status"], item["path"])
+        index = self.model.data.optimization
+        if self.model.project_dir == self.project_dir:
+            # Studies saved through the MCP server or a script are not listed yet.
+            self.store.discover(index["studies"], index["runs"])
+        for combo, entries, label, selected in (
+                (self.saved, index["studies"], lambda e: e["name"], self.study_path),
+                (self.saved_runs, index["runs"], lambda e: f"{e['study']} · {e['status']}", self.run_path)):
+            selected = selected or combo.currentData()
+            combo.clear()
+            for entry in entries:
+                combo.addItem(label(entry), entry["path"])
+            combo.setCurrentIndex(max(0, combo.findData(selected)) if entries else -1)
+            combo.setPlaceholderText("None saved yet")
+            combo.setEnabled(bool(entries))
 
     def open_run(self):
         relative = self.saved_runs.currentData()
-        if not relative:
+        if not relative or not self.confirm_replace():
             return
         try:
             folder = project_path(self.project_dir, relative)
-            self.run_study = StudyDefinition.from_dict(json.loads((folder / "study.json").read_text(encoding="utf-8")))
-            self.result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+            study = StudyDefinition.from_dict(json.loads((folder / "study.json").read_text(encoding="utf-8")))
+            result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+            self.run_study, self.result = study, result
             self.run_path = relative
             self.study_path = None
             self.load_editor(self.run_study)
@@ -392,10 +593,14 @@ class OptimizationWorkspace(QWidget):
         dialog.setWindowTitle("Compare saved designs — check assumptions and model validity")
         layout = QVBoxLayout(dialog)
         comparison = table(["Study", "Candidate", "Status", "Mass kg", "Endurance s", "Range m", "Apogee m", "Power W"])
-        data = []
+        data, unreadable = [], []
         try:
             for item in self.model.data.optimization["runs"]:
-                result = json.loads((project_path(self.project_dir, item["path"]) / "result.json").read_text(encoding="utf-8"))
+                try:
+                    result = json.loads((project_path(self.project_dir, item["path"]) / "result.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    unreadable.append(f"{item['study']} ({item['path']})")
+                    continue
                 for i, candidate in enumerate(result.get("candidates", [])):
                     if not candidate["valid"]:
                         continue
@@ -406,6 +611,8 @@ class OptimizationWorkspace(QWidget):
             put_rows(comparison, data)
             comparison.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
             layout.addWidget(comparison)
+            if unreadable:
+                layout.addWidget(note("Left out because their files are missing or damaged: " + ", ".join(unreadable)))
             dialog.resize(1100, 500)
             dialog.exec()
         except Exception as exc:
@@ -437,8 +644,16 @@ class OptimizationWorkspace(QWidget):
             self.error(exc)
 
     def new_template(self):
+        # Taken first: saving the open study would put its own selectors back.
+        chosen = [combo.currentData() for combo in (self.family, self.workflow, self.propulsion)]
+        if self.has_edits():
+            for combo, value in zip((self.family, self.workflow, self.propulsion),
+                                    (self.loaded.vehicle.family, self.loaded.workflow, self.loaded.vehicle.propulsion)):
+                select_choice(combo, value)
+            if not self.confirm_replace():
+                return
         try:
-            self.loaded = template(self.family.currentData(), self.workflow.currentData(), self.propulsion.currentData())
+            self.loaded = template(*chosen)
             self.study_path = None
             self.load_editor(self.loaded)
         except Exception as exc:
@@ -477,8 +692,10 @@ class OptimizationWorkspace(QWidget):
                                 "" if s.end_mach is None else s.end_mach] for s in study.mission.segments])
         put_rows(self.hardware, [[c.id, c.kind, c.mass, c.quantity, c.position, json.dumps(c.properties), c.source, str(c.conceptual).lower()]
                                 for c in study.vehicle.components])
+        self.variables.blockSignals(True)
         put_rows(self.variables, [[v.key, v.initial, v.lower, v.upper, v.unit, v.scale, str(v.free).lower(), str(v.integer).lower()]
                                  for v in study.variables])
+        self.variables.blockSignals(False)
         put_rows(self.requirements, [[r.metric, r.limit, r.sense, r.scale, r.tolerance, r.segment] for r in study.requirements])
         put_rows(self.objectives, [[o.metric, o.sense, o.scale] for o in study.objectives])
         put_rows(self.scenarios, [[s.name, s.altitude_offset, s.speed_factor, s.payload_delta] for s in study.scenarios])
@@ -488,6 +705,8 @@ class OptimizationWorkspace(QWidget):
         self.budget.setValue(study.max_evaluations)
         select_choice(self.solver, study.solver)
         self.refine.setChecked(bool(study.local_refinement))
+        self.specification.set_study(study)
+        self.mark_clean()
         self.details.setPlainText(
             "Run a study, then select a candidate.\n\n"
             "Metrics you can use as objectives or requirements:\n"
@@ -544,10 +763,13 @@ class OptimizationWorkspace(QWidget):
             raise ValueError("Boolean cells must be true or false")
         return value.lower() == "true"
 
+    def notify(self, text):
+        self.controller.view.status_bar.showMessage(text, 5000)
+
     def error(self, exc):
         QMessageBox.warning(self, "Optimization", str(exc))
 
-    def save_study(self):
+    def save_study(self, *_):
         try:
             study = self.read_editor()
             self.study_path = self.store.save_study(study, self.study_path)
@@ -556,16 +778,20 @@ class OptimizationWorkspace(QWidget):
             entries.append({"name": study.name, "path": self.study_path})
             self.controller.save_project()
             self.refresh_saved()
+            self.loaded = study
+            self.mark_clean()
+            self.notify(f"Study '{study.name}' saved.")
             return study
         except Exception as exc:
             self.error(exc)
             return None
 
     def open_study(self):
-        if self.saved.currentData():
+        path = self.saved.currentData()
+        if path and self.confirm_replace():
             try:
-                self.study_path = self.saved.currentData()
-                self.load_editor(self.store.load_study(self.study_path))
+                self.load_editor(self.store.load_study(path))
+                self.study_path = path
             except Exception as exc:
                 self.error(exc)
 
@@ -576,7 +802,7 @@ class OptimizationWorkspace(QWidget):
 
     def import_study(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import study", "", "JSON (*.json)")
-        if path:
+        if path and self.confirm_replace():
             try:
                 self.load_editor(StudyDefinition.from_dict(json.loads(Path(path).read_text(encoding="utf-8"))))
                 self.study_path = None
@@ -591,6 +817,7 @@ class OptimizationWorkspace(QWidget):
                 if self.result and self.run_study and study.fingerprint() != self.run_study.fingerprint():
                     raise ValueError("Results are stale. Re-run before exporting them with this study.")
                 export_study(study, directory, self.result)
+                self.notify(f"Study exported to {directory}")
             except Exception as exc:
                 self.error(exc)
 
@@ -601,12 +828,15 @@ class OptimizationWorkspace(QWidget):
         if study is None:
             return
         try:
-            specification = json.loads(self.specification.toPlainText() or "{}")
+            self.specification.set_study(study)
+            specification = self.specification.specification(mode)
+            design = self._design_point(study) if mode in ("sensitivity", "uncertainty") else {}
             self.run_study = study
             self.mode = mode
             self.pending = Path(self.project_dir) / "Optimization" / "pending" / uuid.uuid4().hex
             self.pending.mkdir(parents=True)
-            atomic_json(self.pending / "request.json", {"study": study.to_dict(), "mode": mode, "specification": specification})
+            atomic_json(self.pending / "request.json", {"study": study.to_dict(), "mode": mode, "specification": specification,
+                                                         "design": design})
             self.progress_offset = 0
             self.process = QProcess(self)
             self.process.setWorkingDirectory(str(Path(__file__).resolve().parent.parent))
@@ -622,9 +852,44 @@ class OptimizationWorkspace(QWidget):
             self.cancel_button.setEnabled(True)
             self.timer.start()
             self.log.clear()
-            self.progress.setText("Running baseline / study in an isolated process…")
+            self._show_progress(self._expected_evaluations(mode, study, specification))
+            self.progress.setText("Running in a separate process…" if not design else
+                                  "Running at the selected candidate, in a separate process…")
         except Exception as exc:
             self.error(exc)
+
+    def _design_point(self, study):
+        """Free-variable values of the selected candidate, or {} for the initial values."""
+        index = self.candidates.currentRow()
+        if not self.at_candidate.isChecked() or not self.result or index < 0:
+            return {}
+        if self.store.stale(study, self.result):
+            raise ValueError("The selected candidate belongs to an earlier version of this study. "
+                             "Run the study again, or untick 'at the selected candidate'.")
+        candidate = self.result["candidates"][index]
+        if not candidate["valid"] or candidate.get("sampled_inputs"):
+            raise ValueError("Select a valid design candidate, not an uncertainty sample or a failed evaluation.")
+        return {v.key: candidate["design"][v.key] for v in study.variables
+                if v.free and v.key in candidate["design"]}
+
+    @staticmethod
+    def _expected_evaluations(mode, study, specification):
+        """Evaluations a run will make, or 0 when that is not known."""
+        if mode == "optimize":
+            return study.max_evaluations
+        if mode == "sensitivity":
+            return 2 * sum(v.free and not v.integer and v.lower < v.upper for v in study.variables)
+        if mode == "sweep" and specification.get("kind") == "grid":
+            total = 1
+            for values in specification.get("axes", {}).values():
+                total *= len(values)
+            return total
+        return int(specification.get("samples", {"sweep": 25, "uncertainty": 100}[mode])) if mode != "evaluate" else 0
+
+    def _show_progress(self, total):
+        self.progress_bar.setRange(0, total)  # 0 to 0 shows a busy bar
+        self.progress_bar.setValue(0)
+        self.progress_bar.show()
 
     def recover_run(self):
         if self.process:
@@ -689,6 +954,7 @@ class OptimizationWorkspace(QWidget):
             self.cancel_button.setEnabled(True)
             self.timer.start()
             self.log.clear()
+            self._show_progress(0)
             self.progress.setText("Running external comparison in its separate Python environment…")
         except Exception as exc:
             self.error(exc)
@@ -710,7 +976,12 @@ class OptimizationWorkspace(QWidget):
                         self.progress_offset = before
                         break
                     row = json.loads(line)
-                    self.progress.setText(f"Evaluation {row['evaluation']} · valid {row['valid']} · feasible {row['feasible']} · objectives {row['objectives']} · best feasible {row.get('best_feasible_objectives')}")
+                    best = row.get("best_feasible_objectives")
+                    self.progress.setText(
+                        f"Evaluation {row['evaluation']} · "
+                        + ("feasible" if row["feasible"] else "not feasible" if row["valid"] else "invalid")
+                        + (" · best feasible objective " + ", ".join(f"{v:.5g}" for v in best) if best else ""))
+                    self.progress_bar.setValue(min(row["evaluation"], self.progress_bar.maximum()))
                     if row["errors"]:
                         self.log.append("; ".join(row["errors"]))
                     self.progress_offset = stream.tell()
@@ -719,16 +990,28 @@ class OptimizationWorkspace(QWidget):
         if self.process:
             (self.pending / "cancel").touch()
             process = self.process
-            QTimer.singleShot(3000, lambda: process.kill() if process.state() != QProcess.ProcessState.NotRunning else None)
-            self.progress.setText("Cancellation requested; completed evaluations remain on disk.")
+
+            def kill():
+                # Compared first: once finished, the process object is deleted.
+                if self.process is process:
+                    process.kill()
+
+            QTimer.singleShot(3000, kill)
+            self.cancel_button.setEnabled(False)
+            self.progress.setText("Cancelling… completed evaluations remain on disk.")
 
     def shutdown(self):
+        """Stop the worker without touching the project; its evaluations can be recovered."""
         self.timer.stop()
-        if self.process:
+        process, self.process = self.process, None
+        if process:
+            process.finished.disconnect(self.finished)
+            process.errorOccurred.disconnect(self.process_error)
             (self.pending / "cancel").touch()
-            if not self.process.waitForFinished(1000):
-                self.process.kill()
-                self.process.waitForFinished(1000)
+            if not process.waitForFinished(1000):
+                process.kill()
+                process.waitForFinished(1000)
+            process.deleteLater()
 
     def finished(self, exit_code=0, *_):
         self.timer.stop()
@@ -740,6 +1023,7 @@ class OptimizationWorkspace(QWidget):
                 self.log.append(stderr)
             process.deleteLater()
         self.cancel_button.setEnabled(False)
+        self.progress_bar.hide()
         for button in self.run_buttons:
             button.setEnabled(True)
         path = self.pending / "result.json"
@@ -797,7 +1081,10 @@ class OptimizationWorkspace(QWidget):
             self.log.append(str(exc))
 
     def select_result(self, *_):
+        for combo in (self.pareto_x, self.pareto_y):
+            combo.setVisible(self.chart_kind.currentText() == "Pareto")
         index = self.candidates.currentRow()
+        self.at_candidate.setEnabled(bool(self.result) and index >= 0)
         if not self.result or index < 0:
             return
         candidate = self.result["candidates"][index]
@@ -811,9 +1098,9 @@ class OptimizationWorkspace(QWidget):
                             (self.pareto_x.currentIndex(), self.pareto_y.currentIndex()))
             image = QPixmap()
             image.loadFromData(png)
-            self.chart.setPixmap(image.scaledToWidth(min(780, max(300, self.width() - 60))))
+            self.chart.set_picture(image)
         except Exception as exc:
-            self.chart.setText(str(exc))
+            self.chart.set_message(str(exc))
 
     def save_plot(self):
         index = self.candidates.currentRow()
@@ -827,7 +1114,7 @@ class OptimizationWorkspace(QWidget):
             path = project_path(self.project_dir, relative)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            self.progress.setText("Plot saved: " + relative)
+            self.notify("Plot saved: " + relative)
         except Exception as exc:
             self.error(exc)
 
@@ -842,8 +1129,13 @@ class OptimizationWorkspace(QWidget):
             if self.store.stale(study, self.result):
                 raise ValueError("Result is stale; rerun this study before applying")
             result = self.result["candidates"][index]
+            if result.get("sampled_inputs"):
+                raise ValueError("This is an uncertainty sample: it was evaluated with altered assumptions ("
+                                 + ", ".join(result["sampled_inputs"]) + "), not the study's own. "
+                                 "Apply a candidate from an evaluation, sweep or optimization instead.")
             if not result["valid"] or not result["feasible"]:
                 raise ValueError("Only physically feasible, valid candidates can be applied")
+            self.controller._sync_ui_to_model()
             name = self.stage.currentText()
             stage = self.model.data.stages[name]
             values = {f"Optimization: {key}": f"{value:.8g} {METRICS.get(key, '')}".strip()
@@ -852,14 +1144,15 @@ class OptimizationWorkspace(QWidget):
                            for key, value in result["design"].items() if not key.startswith("_")})
             if "takeoff_mass" in result["metrics"]:
                 values["Max Takeoff Weight (W_TO)"] = f"{result['metrics']['takeoff_mass'] * 9.80665:.8g} N"
-            if study.vehicle.family in ("fixed_wing", "lift_cruise"):
+            if study.vehicle.family in ("fixed_wing", "lift_cruise", "supersonic"):
                 values["Wing Area (S)"] = f"{result['design']['wing_area']:.8g} m^2"
-            if "installed_power" in result["metrics"]:
+            if "installed_thrust" in result["metrics"]:
+                values["Engine Thrust/Power (T/P)"] = f"{result['metrics']['installed_thrust']:.8g} N"
+            elif "installed_power" in result["metrics"]:
                 values["Engine Thrust/Power (T/P)"] = f"{result['metrics']['installed_power']:.8g} W"
             preview = "\n".join(f"{k}: {stage.parameters.get(k, '(new)')} → {v}" for k, v in values.items())
             if QMessageBox.question(self, "Apply design and reset stage review?", preview) != QMessageBox.StandardButton.Yes:
                 return
-            self.controller._sync_ui_to_model()
             stage.parameters.update(values)
             existing = {p["name"] for p in stage.parameters_config}
             stage.parameters_config.extend({"name": k, "required": False} for k in values if k not in existing)

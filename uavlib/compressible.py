@@ -151,7 +151,8 @@ def shock_angle(mach, theta, strong=False, gamma=GAMMA):
 def oblique_shock(mach, theta, strong=False, gamma=GAMMA):
     """Downstream state of an oblique shock with flow deflection ``theta``."""
     beta = shock_angle(mach, theta, strong, gamma)
-    normal = normal_shock(mach * math.sin(beta), gamma)
+    # A Mach wave has a normal component of exactly 1; rounding can dip below.
+    normal = normal_shock(max(1.0, mach * math.sin(beta)), gamma)
     mach_down = normal["M2"] / math.sin(beta - theta)
     return {"beta": beta, "beta_deg": math.degrees(beta), "M2": mach_down,
             "p2/p1": normal["p2/p1"], "rho2/rho1": normal["rho2/rho1"],
@@ -243,17 +244,50 @@ def _taylor_maccoll_cone_angle(mach, beta, gamma, steps=400):
     return theta, surface_mach, shock
 
 
+def _slender_cone(mach, theta, gamma):
+    """Slender-body limit for cones too thin to resolve the shock numerically.
+
+    Cp = theta^2 (2 ln(2 / (theta sqrt(M^2 - 1))) - 1); the shock is a Mach wave.
+    """
+    log_term = 2.0 * math.log(2.0 / (theta * math.sqrt(max(mach ** 2 - 1.0, 1e-9)))) - 1.0
+    cp = theta ** 2 * log_term
+    p_surface = 1.0 + 0.5 * gamma * mach ** 2 * cp
+    g = gamma
+    total_over_surface = 1.0 / (p_surface * pressure_ratio(mach, gamma))
+    surface_mach = math.sqrt(max(
+        2.0 / (g - 1.0) * (total_over_surface ** ((g - 1.0) / g) - 1.0), 0.0))
+    beta = mach_angle(mach)
+    return {"beta": beta, "beta_deg": math.degrees(beta), "surface_mach": surface_mach,
+            "pc/p1": p_surface, "cp": cp, "p02/p01": 1.0}
+
+
 def cone_flow(mach, cone_half_angle, gamma=GAMMA):
     """Supersonic flow over a sharp cone at zero incidence (Taylor-Maccoll)."""
     _check_mach(mach, 1.0)
     if not 0 < cone_half_angle < math.radians(60):
         raise ValueError("Cone half-angle must be between 0 and 60 deg.")
     mu = mach_angle(mach)
-    beta_hi = max_deflection_shock_angle(mach, gamma)
     fn = lambda b: _taylor_maccoll_cone_angle(mach, b, gamma)[0] - cone_half_angle
+    beta_lo = mu + 1e-4
+    if beta_lo >= math.pi / 2 or fn(beta_lo) > 0:
+        return _slender_cone(mach, cone_half_angle, gamma)
+    # A cone tolerates a larger angle than a wedge before its shock detaches, so
+    # the bracket ends at the cone's own maximum, found by golden section.
+    ratio = 0.5 * (math.sqrt(5.0) - 1.0)
+    lo, hi = beta_lo, math.pi / 2 - 1e-6
+    for _ in range(40):
+        a, b = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
+        if fn(a) < fn(b):
+            lo = a
+        else:
+            hi = b
+    beta_hi = 0.5 * (lo + hi)
     if fn(beta_hi) < 0:
-        raise ValueError("Cone shock detaches at this Mach number and half-angle.")
-    beta = _bisect(fn, mu + 1e-6, beta_hi, tolerance=1e-10)
+        raise ValueError(
+            f"Cone shock detaches: {math.degrees(cone_half_angle):.2f} deg exceeds the "
+            f"maximum {math.degrees(cone_half_angle + fn(beta_hi)):.2f} deg cone "
+            f"half-angle at Mach {mach:.3f}.")
+    beta = _bisect(fn, beta_lo, beta_hi, tolerance=1e-10)
     _, surface_mach, shock = _taylor_maccoll_cone_angle(mach, beta, gamma)
     m2 = shock["M2"]
     p_surface = shock["p2/p1"] * pressure_ratio(surface_mach, gamma) / pressure_ratio(m2, gamma)

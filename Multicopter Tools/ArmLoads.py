@@ -10,7 +10,7 @@ resonates and every camera frame is smeared.
 
 import math
 
-from uavlib import geometry, plotting, report, structures, units
+from uavlib import plotting, report, structures, units
 from uavlib.atmosphere import G
 
 TOOL_METADATA = {
@@ -29,9 +29,9 @@ TOOL_METADATA = {
         {"key": "landing_factor", "label": "Landing Load Factor", "type": "number",
          "default": "3.0",
          "help": "A hard landing loads an arm far beyond its thrust. 3-5 g is "
-                 "a sensible design case."},
+                 "a sensible design case.", "min": 0.1},
         {"key": "motor_mass", "label": "Motor + Prop Mass", "unit": "kg",
-         "type": "number", "default": "60 g"},
+         "type": "number", "default": "60 g", "min": 0},
         {"key": "section", "label": "Arm Section", "type": "choice",
          "choices": ["Round tube", "Solid rod", "Rectangular"],
          "default": "Round tube"},
@@ -41,13 +41,13 @@ TOOL_METADATA = {
         {"key": "dim_a", "label": "Outer Diameter / Width", "unit": "m",
          "type": "number", "default": "16 mm"},
         {"key": "dim_b", "label": "Wall Thickness / Height", "unit": "m",
-         "type": "number", "default": "1 mm"},
+         "type": "number", "default": "1 mm", "min": 0},
         {"key": "safety_factor", "label": "Safety Factor", "type": "number",
-         "default": "1.5"},
+         "default": "1.5", "min": 1, "max": 10},
         {"key": "max_rpm", "label": "Maximum Motor RPM", "unit": "rpm",
-         "type": "number", "help": "For the resonance check."},
+         "type": "number", "help": "For the resonance check.", "min": 0},
         {"key": "blades", "label": "Blades per Propeller", "type": "number",
-         "default": "2"},
+         "default": "2", "min": 1, "max": 12},
     ],
 }
 
@@ -56,15 +56,16 @@ def run(inputs):
     try:
         length = units.positive(inputs, "arm_length", "m", "Arm length")
         thrust = units.positive(inputs, "max_thrust", "N", "Max thrust")
-        landing_factor = units.optional(inputs, "landing_factor", "", 3.0) or 3.0
+        landing_factor = units.positive(inputs, "landing_factor", "", "Landing factor",
+                                        3.0)
         motor_mass = units.optional(inputs, "motor_mass", "kg", 0.06)
         section_type = inputs.get("section") or "Round tube"
         material_name = inputs.get("material") or "Carbon fibre tube (pultruded)"
         dim_a = units.positive(inputs, "dim_a", "m", "Outer dimension")
         dim_b = units.optional(inputs, "dim_b", "m", 0.0)
-        safety = units.optional(inputs, "safety_factor", "", 1.5) or 1.5
+        safety = units.positive(inputs, "safety_factor", "", "Safety factor", 1.5)
         max_rpm = units.optional(inputs, "max_rpm", "rpm", 0.0)
-        blades = int(units.optional(inputs, "blades", "", 2) or 2)
+        blades = max(1, int(units.positive(inputs, "blades", "", "Blades", 2)))
 
         material = structures.MATERIALS[material_name]
 
@@ -130,7 +131,9 @@ def run(inputs):
                 "deg", 3)
 
         if margin < 0:
-            r.warn(f"FAILS at the design load by {-margin * 100:.0f}%. "
+            over = stress * safety / material["sigma"] - 1.0
+            r.warn(f"FAILS: stress with the safety factor exceeds the allowable by "
+                   f"{over * 100:.0f}% at the design load. "
                    "Increase diameter or wall thickness.")
         elif margin < 0.3:
             r.warn("Marginal. Arms take repeated impact loads in normal use; "
@@ -172,6 +175,8 @@ def run(inputs):
         rows = []
         for scale in (0.75, 0.875, 1.0, 1.125, 1.25):
             if section_type == "Round tube":
+                if 2 * dim_b > dim_a * scale:
+                    continue  # the wall no longer fits this diameter
                 scaled = structures.tube_properties(dim_a * scale, dim_b)
                 label = f"{dim_a * scale * 1000:.1f} mm OD"
             elif section_type == "Solid rod":
@@ -215,7 +220,8 @@ def run(inputs):
                     frequencies.append(structures.natural_frequency_cantilever(
                         material["E"], scaled["I"], length, mpl, motor_mass))
                     masses.append(mpl * length * 1000)
-                markers = [(f"Chosen {dim_a * 1000:.0f} mm", dim_a * 1000, frequency)]
+                chosen = dim_b if section_type == "Rectangular" else dim_a
+                markers = [(f"Chosen {chosen * 1000:.0f} mm", chosen * 1000, frequency)]
                 if max_rpm > 0:
                     markers.append((f"Blade passing {max_rpm / 60 * blades:.0f} Hz",
                                     diameters[0], max_rpm / 60 * blades))

@@ -20,9 +20,10 @@ TOOL_METADATA = {
     ),
     "inputs": [
         {"key": "cg", "label": "CG Position", "unit": "x/MAC", "type": "number", "default": "0.15",
-         "help": "Fraction of the wing MAC aft of its leading edge."},
+         "help": "Fraction of the wing MAC aft of its leading edge.",
+         "min": -1, "max": 2},
         {"key": "ac_supersonic", "label": "Supersonic Wing AC", "unit": "x/MAC", "type": "number",
-         "default": "0.45"},
+         "default": "0.45", "min": 0.25, "max": 0.6},
     ] + jet_inputs.GEOMETRY_INPUTS,
 }
 

@@ -12,6 +12,8 @@ Covers the layouts that behave differently from a plain quad: the tricopter
 (where two motors share one arm and counter-rotate).
 """
 
+import math
+
 from uavlib import geometry, plotting, propulsion, report, units
 from uavlib.atmosphere import G
 
@@ -28,7 +30,7 @@ TOOL_METADATA = {
          "choices": list(geometry.LAYOUTS), "default": "Quadcopter X"},
         {"key": "mass", "label": "All-Up Mass", "unit": "kg", "type": "number"},
         {"key": "max_thrust", "label": "Max Thrust per Motor", "unit": "N",
-         "type": "number", "help": "Accepts 'gf', e.g. '900 gf'."},
+         "type": "number", "help": "Accepts 'gf', e.g. '900 gf'.", "min": 0},
         {"key": "arm_length", "label": "Arm Length", "unit": "m", "type": "number",
          "default": "0.25"},
         {"key": "roll", "label": "Roll Demand", "unit": "fraction of hover",
@@ -72,7 +74,9 @@ def run(inputs):
             twr = geometry.effective_thrust(max_thrust, frame) / weight
             r.value("Max thrust per motor", max_thrust, "N", 3)
             r.value("Thrust-to-weight", twr, ":1", 2)
-            r.value("Hover throttle", 100.0 * hover_each / max_thrust, "%", 1)
+            r.value("Hover throttle",
+                    100.0 * propulsion.hover_throttle(max_thrust / hover_each), "%", 1,
+                    note="thrust goes as throttle squared")
 
         r.section("Commanded Demand")
         r.value("Roll", roll, "of hover thrust", 3)
@@ -97,7 +101,7 @@ def run(inputs):
             elif max_thrust > 0 and thrust > max_thrust:
                 flag = "OVER MAX"
                 saturated_high.append(row["motor"])
-            throttle = (f"{100 * thrust / max_thrust:.0f}%"
+            throttle = (f"{100 * math.sqrt(max(0.0, thrust) / max_thrust):.0f}%"
                         if max_thrust > 0 else "-")
             table_rows.append([f"M{row['motor']}", f"arm {row['arm']}",
                                row["level"], row["spin"],
@@ -120,13 +124,16 @@ def run(inputs):
         r.text("  changing the total, so the aircraft holds altitude.")
 
         r.section("Moments")
-        max_arm = max(abs(row["x"]) for row in rows) or arm
         roll_moment = sum(-row["y"] * row["thrust"] for row in rows)
         pitch_moment = sum(row["x"] * row["thrust"] for row in rows)
         r.value("Roll moment", roll_moment, "N.m", 4)
         r.value("Pitch moment", pitch_moment, "N.m", 4)
         if max_thrust > 0:
-            available = (max_thrust - hover_each) * frame.arms * max_arm
+            # Each motor swings in proportion to its lateral arm, up to the
+            # nearer of full thrust and zero thrust.
+            widest = max(abs(row["y"]) for row in rows)
+            swing = max(0.0, min(max_thrust - hover_each, hover_each))
+            available = swing * sum(row["y"] ** 2 for row in rows) / widest
             r.value("Approx. max roll moment available", available, "N.m", 4)
 
         r.section("Saturation Check")
@@ -147,12 +154,16 @@ def run(inputs):
                          "of maximum thrust.")
 
         if max_thrust > 0:
-            headroom = (max_thrust - hover_each) / hover_each
+            # A motor can neither exceed its maximum nor go below zero thrust.
+            headroom = max(0.0, min(max_thrust / hover_each - 1.0, 1.0))
             r.blank()
             r.value("Control headroom above hover", headroom, "of hover", 3)
             r.text(f"  The largest single-axis demand this frame can hold")
             r.text(f"  without saturating is about {headroom:.2f} of hover thrust.")
-            if headroom < 0.3:
+            if max_thrust < hover_each:
+                r.warn("The motors cannot lift this aircraft: hover needs more than "
+                       "their maximum thrust.")
+            elif headroom < 0.3:
                 r.warn("Less than 0.3 of headroom leaves very little authority "
                        "for gusts. Aim for a thrust-to-weight of at least 2:1.")
 

@@ -39,12 +39,19 @@ class WingPlanform:
         return self.area * 2.0 * (1.0 + 0.25 * thickness_ratio)
 
 
+def _check_taper(taper: float) -> float:
+    if not 0.0 <= taper <= 1.0:
+        raise ValueError(f"Taper ratio (tip chord / root chord) must be between 0 "
+                         f"and 1 (got {taper:g}).")
+    return taper
+
+
 def wing_from_area_ar(area: float, aspect_ratio: float, taper: float = 1.0,
                       sweep_qc_deg: float = 0.0) -> WingPlanform:
     """Build a trapezoidal planform from area, aspect ratio and taper."""
     if area <= 0 or aspect_ratio <= 0:
         raise ValueError("Wing area and aspect ratio must be greater than zero.")
-    taper = max(0.01, min(taper, 1.0))
+    _check_taper(taper)
 
     span = math.sqrt(aspect_ratio * area)
     half_span = span / 2.0
@@ -73,7 +80,7 @@ def wing_from_span_chord(span: float, root_chord: float, taper: float = 1.0,
     """Build a planform from span and root chord instead."""
     if span <= 0 or root_chord <= 0:
         raise ValueError("Span and root chord must be greater than zero.")
-    taper = max(0.01, min(taper, 1.0))
+    _check_taper(taper)
     area = span * root_chord * (1.0 + taper) / 2.0
     return wing_from_area_ar(area, span ** 2 / area, taper, sweep_qc_deg)
 
@@ -135,8 +142,10 @@ def layout(name: str, arm_length: float = 1.0) -> FrameLayout:
     arms = spec["arms"]
 
     if name == "H-frame Quad":
-        # Rectangular: arms at the corners of a box, longer fore-and-aft.
-        half_x, half_y = arm_length * 0.75, arm_length * 0.55
+        # Rectangular: arms at the corners of a box, longer fore-and-aft, with
+        # arm_length the true hub-to-motor distance as for the radial frames.
+        diagonal = math.hypot(0.75, 0.55)
+        half_x, half_y = arm_length * 0.75 / diagonal, arm_length * 0.55 / diagonal
         positions = [(half_x, half_y), (half_x, -half_y),
                      (-half_x, -half_y), (-half_x, half_y)]
     else:
@@ -176,6 +185,21 @@ def arm_length_for_clearance(rotor_diameter: float, arms: int,
         raise ValueError("Rotor diameter must be greater than zero.")
     chord = spacing_factor * rotor_diameter
     return chord / (2.0 * math.sin(math.pi / arms))
+
+
+def closest_spacing(frame: FrameLayout) -> float:
+    """Smallest distance between two motor positions, m."""
+    points = frame.positions
+    return min((math.dist(a, b) for i, a in enumerate(points) for b in points[i + 1:]),
+               default=float("inf"))
+
+
+def layout_arm_length(name: str, rotor_diameter: float,
+                      spacing_factor: float = 1.2) -> float:
+    """Arm length for any layout, radial or not, from its real motor positions."""
+    if rotor_diameter <= 0:
+        raise ValueError("Rotor diameter must be greater than zero.")
+    return spacing_factor * rotor_diameter / closest_spacing(layout(name, 1.0))
 
 
 def tip_clearance(arm_length: float, arms: int, rotor_diameter: float) -> float:
@@ -254,11 +278,10 @@ def mixing_matrix(frame: FrameLayout) -> List[dict]:
 def motor_demands(frame: FrameLayout, hover_thrust_each: float,
                   roll: float = 0.0, pitch: float = 0.0,
                   yaw: float = 0.0) -> List[dict]:
-    """Per-motor thrust for a control demand, and whether any motor saturates.
+    """Per-motor thrust for a control demand.
 
-    Demands are fractions of hover thrust. Saturation is the practical limit on
-    how much authority a frame really has -- a motor cannot push below zero, and
-    it cannot exceed its maximum thrust.
+    Demands are fractions of hover thrust. Thrusts are not limited: compare them
+    with zero and with the motor's maximum to see whether the demand saturates.
     """
     rows = mixing_matrix(frame)
     results = []

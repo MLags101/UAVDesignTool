@@ -8,7 +8,7 @@ thrust lapse at every flight condition and the configuration's Mach-dependent
 drag polar. The design must lie above every curve and left of the landing line.
 """
 
-from uavlib import jet_inputs, jet_performance, plotting, report, units
+from uavlib import atmosphere, jet_inputs, jet_performance, plotting, report, units
 from uavlib.atmosphere import G
 
 TOOL_METADATA = {
@@ -23,27 +23,30 @@ TOOL_METADATA = {
         {"key": "mass", "label": "Takeoff Mass", "unit": "kg", "type": "number", "default": "105"},
         {"key": "cl_max", "label": "Max Lift Coefficient", "type": "number", "default": "1.0"},
         {"key": "takeoff_roll", "label": "Takeoff Ground Roll", "unit": "m", "type": "number",
-         "default": "150", "help": "Blank for catapult or rocket-assisted launch."},
+         "default": "150", "help": "Blank for catapult or rocket-assisted launch.",
+         "min": 1},
         {"key": "landing_speed", "label": "Max Approach Speed", "unit": "m/s", "type": "number",
-         "default": "", "help": "Blank for parachute recovery."},
+         "default": "", "help": "Blank for parachute recovery.", "min": 0},
         {"key": "cruise_mach", "label": "Supersonic Cruise Mach", "type": "number", "default": "1.6"},
         {"key": "cruise_altitude", "label": "Cruise Altitude", "unit": "m", "type": "number",
          "default": "11000"},
         {"key": "cruise_ab", "label": "Afterburner in Cruise", "type": "choice",
          "choices": ["No (supercruise)", "Yes"], "default": "Yes"},
         {"key": "cruise_fraction", "label": "Weight Fraction at Cruise", "type": "number",
-         "default": "0.85"},
+         "default": "0.85", "min": 0.1, "max": 1},
         {"key": "max_mach", "label": "Maximum Mach (with afterburner)", "type": "number",
          "default": "2.0"},
         {"key": "max_mach_altitude", "label": "Maximum Mach Altitude", "unit": "m",
          "type": "number", "default": "13000"},
         {"key": "turn_g", "label": "Sustained Turn Load Factor", "type": "number", "default": "3",
-         "help": "At the turn Mach and altitude below; blank to skip."},
+         "help": "At the turn Mach and altitude below; blank to skip.",
+         "min": 1, "max": 20},
         {"key": "turn_mach", "label": "Turn Mach", "type": "number", "default": "0.9"},
         {"key": "turn_altitude", "label": "Turn Altitude", "unit": "m", "type": "number",
          "default": "5000"},
         {"key": "ps", "label": "Transonic Excess Power", "unit": "m/s", "type": "number",
-         "default": "20", "help": "Ps required at Mach 1.1 for a brisk transonic acceleration."},
+         "default": "20", "help": "Ps required at Mach 1.1 for a brisk transonic acceleration.",
+         "min": 0},
         {"key": "ps_altitude", "label": "Excess Power Altitude", "unit": "m", "type": "number",
          "default": "9000"},
     ] + jet_inputs.GEOMETRY_INPUTS + jet_inputs.ENGINE_INPUTS,
@@ -57,7 +60,8 @@ def run(inputs):
         mass = units.positive(inputs, "mass", "kg", "Takeoff mass", 105.0)
         cl_max = units.positive(inputs, "cl_max", "", "CLmax", 1.0)
         roll = units.parse(inputs.get("takeoff_roll"), "m", None)
-        landing = units.parse(inputs.get("landing_speed"), "m/s", None)
+        landing = (None if units.is_blank(inputs.get("landing_speed")) else
+                   units.positive(inputs, "landing_speed", "m/s", "Landing speed"))
         cm = units.positive(inputs, "cruise_mach", "", "Cruise Mach", 1.6)
         ch = units.optional(inputs, "cruise_altitude", "m", 11000.0)
         cab = str(inputs.get("cruise_ab") or "Yes").startswith("Yes")
@@ -110,8 +114,10 @@ def run(inputs):
             return max(values)
 
         need, driver = required_at(ws_actual)
-        best = min(((required_at(ws)[0], ws) for ws in ws_grid
-                    if ws_landing is None or ws <= ws_landing))
+        candidates = [ws for ws in ws_grid if ws_landing is None or ws <= ws_landing]
+        if ws_landing is not None and ws_landing < ws_grid[-1]:
+            candidates.append(ws_landing)  # the limit itself is allowed
+        best = min((required_at(ws)[0], ws) for ws in candidates)
 
         r = report.Report("Jet Constraint Diagram")
         r.value("Takeoff mass", mass, "kg", 2)
@@ -130,6 +136,16 @@ def run(inputs):
         r.value("Required T/W", need, "", 3)
         r.value("Required SLS thrust", need * weight, "N", 0)
         r.value("Thrust margin", tw_actual / need - 1, "", 3)
+        if tw_actual < need:
+            r.warn(f"Not enough thrust: '{driver}' needs {need * weight:.0f} N of sea-level "
+                   f"static thrust and the engine has {engine.sls_thrust:.0f} N.")
+        for label, cond in conditions:
+            air = atmosphere.at(cond["altitude"])
+            q = 0.5 * air.density * (cond["mach"] * air.sound_speed) ** 2
+            cl = cond.get("load_factor", 1.0) * cond["weight_fraction"] * ws_actual / q
+            if cl > cl_max:
+                r.warn(f"'{label}' needs a lift coefficient of {cl:.2f}, above CLmax "
+                       f"{cl_max:.2f}: the wing stalls first, whatever the thrust.")
         if ws_landing:
             r.value("Max wing loading (landing)", ws_landing, "N/m^2", 1)
             if ws_actual > ws_landing:

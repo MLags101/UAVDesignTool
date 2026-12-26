@@ -30,26 +30,28 @@ TOOL_METADATA = {
         {"key": "surface", "label": "Surface Type", "type": "choice",
          "choices": ["Aileron", "Elevator", "Rudder"], "default": "Aileron"},
         {"key": "span", "label": "Wing / Tail Span (b)", "unit": "m", "type": "number",
-         "help": "Full span of the surface this control lives on."},
+         "help": "Full span of the surface this control lives on. For a rudder, "
+                 "the fin height."},
         {"key": "area", "label": "Wing / Tail Area (S)", "unit": "m^2", "type": "number"},
         {"key": "root_chord", "label": "Root Chord", "unit": "m", "type": "number"},
         {"key": "taper", "label": "Taper Ratio", "type": "number", "default": "1.0",
          "min": 0.05, "max": 1.0},
         {"key": "y_inboard", "label": "Inboard Station", "unit": "m", "type": "number",
-         "help": "From the centreline. For a full-span elevator use 0."},
+         "help": "From the centreline, or from the fin root for a rudder. For a "
+                 "full-span elevator use 0.", "min": 0},
         {"key": "y_outboard", "label": "Outboard Station", "unit": "m", "type": "number",
-         "help": "From the centreline, out to at most half the span."},
+         "help": "Out to at most half the span, or the fin height for a rudder."},
         {"key": "chord_fraction", "label": "Surface Chord", "unit": "fraction of chord",
          "type": "number", "default": "0.25", "min": 0.05, "max": 0.6},
         {"key": "deflection", "label": "Max Deflection", "unit": "deg",
-         "type": "number", "default": "20"},
+         "type": "number", "default": "20", "min": 0, "max": 60},
         {"key": "velocity", "label": "Airspeed", "unit": "m/s", "type": "number",
          "help": "Use the highest speed the surface sees; hinge moment grows "
                  "with the square of speed."},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
-        {"key": "horn_length", "label": "Control Horn Length", "unit": "mm",
-         "type": "number", "default": "15",
+        {"key": "horn_length", "label": "Control Horn Length", "unit": "m",
+         "type": "number", "default": "15 mm", "min": 0.001, "max": 0.5,
          "help": "Hinge line to pushrod hole. Shorter horn means more travel "
                  "but more servo torque."},
     ],
@@ -73,7 +75,7 @@ def run(inputs):
         span = units.positive(inputs, "span", "m", "Span")
         area = units.positive(inputs, "area", "m^2", "Area")
         root_chord = units.positive(inputs, "root_chord", "m", "Root chord")
-        taper = units.optional(inputs, "taper", "", 1.0) or 1.0
+        taper = units.optional(inputs, "taper", "", 1.0)
         y1 = units.optional(inputs, "y_inboard", "m", 0.0)
         y2 = units.positive(inputs, "y_outboard", "m", "Outboard station")
         cf_c = units.positive(inputs, "chord_fraction", "", "Surface chord fraction",
@@ -82,12 +84,15 @@ def run(inputs):
                                     default=20.0)
         velocity = units.positive(inputs, "velocity", "m/s", "Airspeed")
         altitude = units.optional(inputs, "altitude", "m", 0.0)
-        horn = units.optional(inputs, "horn_length", "m", 0.015)
+        horn = units.positive(inputs, "horn_length", "m", "Horn length", 0.015)
 
-        half_span = span / 2.0
+        # A wing or tailplane has two halves; a fin is a single panel.
+        panels = 1 if surface == "Rudder" else 2
+        half_span = span / panels
         if y2 > half_span + 1e-9:
             return report.error(
-                f"Outboard station ({y2:.3f} m) is beyond the semi-span "
+                f"Outboard station ({y2:.3f} m) is beyond the "
+                f"{'fin tip' if panels == 1 else 'semi-span'} "
                 f"({half_span:.3f} m).")
         if y2 <= y1:
             return report.error("Outboard station must be beyond the inboard station.")
@@ -162,9 +167,14 @@ def run(inputs):
         else:
             # Elevator and rudder produce a moment about the CG through the
             # tail arm; report the force and the control derivative per degree.
+            # The deflection changes the lift of the whole chord ahead of it, so
+            # the reference is the tail area spanned by the surface, not the
+            # area of the moving part.
             delta_cl = lift_slope * tau * delta_rad
-            force = q * surf_area * delta_cl * (2.0 if y1 < 1e-6 else 1.0)
+            spanned_area = panels * surf_area / cf_c
+            force = q * spanned_area * delta_cl
             r.section("Control Force")
+            r.value("Tail area spanned", spanned_area, "m^2", 4)
             r.value("Lift coefficient change", delta_cl, "", 4)
             r.value("Force at full deflection", force, "N", 2)
             r.value("Force per degree", force / deflection, "N/deg", 3)
@@ -178,7 +188,6 @@ def run(inputs):
         ch = aero.hinge_moment_coefficient(cf_c, deflection)
         surface_chord = mean_chord if mean_chord > 0 else root_chord * cf_c
         hinge_moment = abs(ch) * q * surf_area * surface_chord
-        horn = max(horn, 0.001)
         servo_force = hinge_moment / horn
         servo_torque = hinge_moment  # torque at the hinge equals servo torque
         # with a 1:1 horn ratio; scale by the horn/hinge lever ratio.

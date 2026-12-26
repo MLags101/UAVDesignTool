@@ -25,11 +25,11 @@ TOOL_METADATA = {
     "inputs": [
         {"key": "kv", "label": "Motor Kv", "unit": "rpm/V", "type": "number"},
         {"key": "motor_watts", "label": "Motor Power Rating", "unit": "W",
-         "type": "number", "help": "Manufacturer's continuous rating."},
+         "type": "number", "help": "Manufacturer's continuous rating.", "min": 0},
         {"key": "motor_max_current", "label": "Motor Max Current", "unit": "A",
-         "type": "number", "help": "Optional."},
+         "type": "number", "help": "Optional.", "min": 0},
         {"key": "cells", "label": "Battery Cells (S)", "type": "number",
-         "default": "4"},
+         "default": "4", "min": 1},
         {"key": "chemistry", "label": "Chemistry", "type": "choice",
          "choices": ["LiPo", "Li-ion", "LiHV", "LiFePO4", "NiMH"],
          "default": "LiPo"},
@@ -43,9 +43,9 @@ TOOL_METADATA = {
         {"key": "motor_eff", "label": "Motor Efficiency", "type": "number",
          "default": "0.80"},
         {"key": "cruise_speed", "label": "Intended Cruise Speed", "unit": "m/s",
-         "type": "number", "help": "Optional. Checks the pitch match."},
+         "type": "number", "help": "Optional. Checks the pitch match.", "min": 0},
         {"key": "esc_rating", "label": "ESC Current Rating", "unit": "A",
-         "type": "number", "help": "Optional."},
+         "type": "number", "help": "Optional.", "min": 0},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
     ],
@@ -61,8 +61,10 @@ def run(inputs):
         chemistry = inputs.get("chemistry") or "LiPo"
         diameter = units.positive(inputs, "diameter", "m", "Propeller diameter")
         pitch = units.positive(inputs, "pitch", "m", "Propeller pitch")
-        load_factor = units.fraction(inputs, "load_factor", 0.85)
-        eta_motor = units.fraction(inputs, "motor_eff", 0.80)
+        load_factor = units.fraction(inputs, "load_factor", 0.85, "Load factor",
+                                     allow_zero=False)
+        eta_motor = units.fraction(inputs, "motor_eff", 0.80, "Motor efficiency",
+                                   allow_zero=False)
         cruise_speed = units.optional(inputs, "cruise_speed", "m/s", 0.0)
         esc_rating = units.optional(inputs, "esc_rating", "A", 0.0)
         altitude = units.optional(inputs, "altitude", "m", 0.0)
@@ -79,6 +81,11 @@ def run(inputs):
         shaft = propulsion.static_shaft_power(diameter, pitch, rpm, altitude)
         electrical = shaft / eta_motor
         current = electrical / voltage
+        # A freshly charged pack turns the propeller faster, and power rises with
+        # the cube of RPM, so ratings are checked at full charge.
+        electrical_full = (propulsion.static_shaft_power(diameter, pitch, rpm_full, altitude)
+                           / eta_motor)
+        current_full = electrical_full / full_voltage
         ct, cp = propulsion.static_coefficients(pitch / diameter)
 
         tip_speed = math.pi * diameter * rpm / 60.0
@@ -115,18 +122,21 @@ def run(inputs):
         r.value("Shaft power", shaft, "W", 1)
         r.value("Electrical power", electrical, "W", 1)
         r.value("Current at nominal voltage", current, "A", 2)
+        r.value("Power at full charge", electrical_full, "W", 1)
+        r.value("Current at full charge", current_full, "A", 2)
         r.value("Thrust efficiency", thrust / G * 1000 / electrical, "g/W", 2)
         r.value("Pitch speed", pitch_speed, "m/s", 1)
         r.value("  also", units.ms_to_mph(pitch_speed), "mph", 1)
 
         r.section("Limits")
+        r.text("  Checked at full charge, the worst case.")
         issues = 0
         if motor_watts > 0:
-            usage = 100.0 * electrical / motor_watts
+            usage = 100.0 * electrical_full / motor_watts
             r.value("Motor rating", motor_watts, "W", 0)
             r.value("Power used", usage, "% of rating", 1)
             if usage > 100:
-                r.warn(f"This propeller demands {electrical:.0f} W from a "
+                r.warn(f"This propeller demands {electrical_full:.0f} W from a "
                        f"{motor_watts:.0f} W motor. Overloading a motor is the "
                        "usual way to burn one out -- reduce pitch or diameter.")
                 issues += 1
@@ -139,19 +149,19 @@ def run(inputs):
 
         if motor_max_current > 0:
             r.value("Motor current limit", motor_max_current, "A", 1)
-            if current > motor_max_current:
-                r.warn(f"Current draw of {current:.1f} A exceeds the motor's "
+            if current_full > motor_max_current:
+                r.warn(f"Current draw of {current_full:.1f} A exceeds the motor's "
                        f"{motor_max_current:.1f} A limit.")
                 issues += 1
 
         if esc_rating > 0:
             r.value("ESC rating", esc_rating, "A", 0)
-            r.value("ESC headroom", 100.0 * (1 - current / esc_rating), "%", 1)
-            if current > esc_rating:
+            r.value("ESC headroom", 100.0 * (1 - current_full / esc_rating), "%", 1)
+            if current_full > esc_rating:
                 r.warn("Current exceeds the ESC rating. The ESC will overheat "
                        "and is likely to fail.")
                 issues += 1
-            elif current > esc_rating * 0.8:
+            elif current_full > esc_rating * 0.8:
                 r.warn("Using more than 80% of the ESC rating; fit a larger "
                        "ESC or improve its cooling.")
                 issues += 1
@@ -247,7 +257,7 @@ def run(inputs):
             "Pitch Speed": {"value": pitch_speed, "unit": "m/s"},
         }, figures=figures)
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

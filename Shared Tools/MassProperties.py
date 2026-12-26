@@ -37,7 +37,7 @@ TOOL_METADATA = {
          "help": "Optional. Name of the component to relocate to hit the "
                  "target CG, usually the battery."},
         {"key": "mac", "label": "MAC Length", "unit": "m", "type": "number",
-         "help": "Optional. Expresses the CG as a percentage of MAC."},
+         "help": "Optional. Expresses the CG as a percentage of MAC.", "min": 0},
         {"key": "mac_le", "label": "MAC Leading Edge (x)", "unit": "m",
          "type": "number", "default": "0"},
     ],
@@ -124,7 +124,7 @@ def run(inputs):
         izz = sum(c["mass"] * ((c["x"] - cg_x) ** 2 + (c["y"] - cg_y) ** 2)
                   for c in rows)
 
-        target = units.optional(inputs, "target_cg", "m", 0.0)
+        target = units.parse(inputs.get("target_cg"), "m", None)
         movable = (inputs.get("movable") or "").strip()
         mac = units.optional(inputs, "mac", "m", 0.0)
         mac_le = units.optional(inputs, "mac_le", "m", 0.0)
@@ -182,7 +182,7 @@ def run(inputs):
         r.text("  Point-mass estimates ignore each item's own inertia, so they")
         r.text("  run low -- typically by 5-15% for compact components.")
 
-        if target > 0:
+        if target is not None:
             r.section("Reaching the Target CG")
             shift = target - cg_x
             r.dual("Target CG", target, "m", "in", 4)
@@ -211,9 +211,10 @@ def run(inputs):
                 r.text("  Ballast alternative (added at the extremes):")
                 for label, position in (("nose", min(c["x"] for c in rows)),
                                         ("tail", max(c["x"] for c in rows))):
+                    # Moments about the target: ballast * lever = mass * shift.
                     lever = position - target
                     if abs(lever) > 1e-6:
-                        ballast = total_mass * (cg_x - target) / lever
+                        ballast = total_mass * shift / lever
                         if ballast > 0:
                             r.value(f"  at the {label} ({position * 1000:.0f} mm)",
                                     ballast * 1000, "g", 1)
@@ -233,7 +234,7 @@ def run(inputs):
             "Yaw Inertia (Izz)": {"value": izz, "unit": "kg.m^2"},
         })
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

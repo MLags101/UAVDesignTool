@@ -29,9 +29,9 @@ TOOL_METADATA = {
         {"key": "humidity", "label": "Relative Humidity", "unit": "%",
          "type": "number", "default": "0"},
         {"key": "velocity", "label": "Airspeed", "unit": "m/s", "type": "number",
-         "help": "Optional: gives dynamic pressure and Mach number."},
+         "help": "Optional: gives dynamic pressure and Mach number.", "min": 0},
         {"key": "chord", "label": "Reference Length", "unit": "m",
-         "type": "number", "help": "Optional: gives the Reynolds number."},
+         "type": "number", "help": "Optional: gives the Reynolds number.", "min": 0},
         {"key": "convert_value", "label": "Value to Convert", "type": "text",
          "help": "Optional, e.g. '10 in', '3.3 lb', '35 mph', '5 kg-cm'."},
     ],
@@ -50,14 +50,18 @@ CONVERSION_SETS = {
     "charge": ["Ah", "mAh"],
     "angle": ["deg", "rad"],
     "time": ["s", "min", "h"],
+    "pressure": ["Pa", "hPa", "kPa", "psi", "inHg"],
+    "temperature": ["K", "degC", "degF"],
+    "current": ["A", "mA"],
+    "voltage": ["V", "mV"],
 }
 
 
 def run(inputs):
     try:
         altitude = units.optional(inputs, "altitude", "m", 0.0)
-        temperature = units.parse(inputs.get("temperature"), "", None)
-        pressure = units.parse(inputs.get("pressure"), "", None)
+        temperature = units.celsius(inputs.get("temperature"))
+        pressure = units.parse(inputs.get("pressure"), "Pa", None)
         humidity = units.fraction(inputs, "humidity", 0.0)
         velocity = units.optional(inputs, "velocity", "m/s", 0.0)
         chord = units.optional(inputs, "chord", "m", 0.0)
@@ -127,37 +131,18 @@ def run(inputs):
         if convert_text:
             r.section("Unit Conversion")
             r.value("Input", convert_text)
-            converted = False
-            for dimension, targets in CONVERSION_SETS.items():
-                base = units._BASE.get(dimension, "")
-                try:
-                    value = units.parse(convert_text, base, None)
-                except units.UnitError:
-                    continue
-                if value is None:
-                    continue
-                # Only report the dimension whose unit the input actually named.
-                suffix = convert_text.lower().strip()
-                for character in "0123456789.+-eE ":
-                    suffix = suffix.replace(character, "")
-                if not suffix:
-                    continue
-                if units._DIMENSION_OF.get(
-                        suffix.replace("·", ".").replace(" ", "")) != dimension:
-                    continue
-                rows = []
-                for target in targets:
-                    try:
-                        rows.append([target, f"{units.to(value, target):,.6g}"])
-                    except units.UnitError:
-                        continue
-                if rows:
-                    r.blank()
-                    r.value("Dimension", dimension)
-                    r.table(["Unit", "Value"], rows)
-                    converted = True
-                    break
-            if not converted:
+            try:
+                dimension, value = units.parse_any(convert_text)
+            except units.UnitError:
+                dimension, value = "", 0.0
+            targets = CONVERSION_SETS.get(dimension)
+            if targets:
+                r.blank()
+                r.value("Dimension", dimension)
+                r.table(["Unit", "Value"],
+                        [[target, f"{units.to(value, target):,.6g}"]
+                         for target in targets])
+            else:
                 r.warn("Could not identify the unit. Try a form like "
                        "'10 in', '3.3 lb', '35 mph' or '5 kg-cm'.")
 
@@ -178,7 +163,7 @@ def run(inputs):
             "Speed of Sound": {"value": air.sound_speed, "unit": "m/s"},
         })
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

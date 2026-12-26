@@ -8,8 +8,6 @@ load on the servo, and hinge moment rises with the square of airspeed, so a
 servo sized at cruise can stall in a dive.
 """
 
-import math
-
 from uavlib import aero, atmosphere, report, units
 
 TOOL_METADATA = {
@@ -29,20 +27,21 @@ TOOL_METADATA = {
          "type": "number", "default": "0.25", "min": 0.05, "max": 0.6,
          "help": "Surface chord divided by the total chord at that station."},
         {"key": "deflection", "label": "Max Deflection", "unit": "deg",
-         "type": "number", "default": "25"},
+         "type": "number", "default": "25", "min": 0, "max": 60},
         {"key": "velocity", "label": "Maximum Airspeed", "unit": "m/s",
          "type": "number", "help": "Use the dive speed, not cruise."},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
         {"key": "horn_length", "label": "Control Horn Length", "unit": "m",
-         "type": "number", "default": "15 mm",
+         "type": "number", "default": "15 mm", "min": 0.001, "max": 0.5,
          "help": "Hinge line to pushrod hole on the surface."},
         {"key": "servo_arm", "label": "Servo Arm Length", "unit": "m",
-         "type": "number", "default": "12 mm",
+         "type": "number", "default": "12 mm", "min": 0.001, "max": 0.5,
          "help": "Servo output shaft to pushrod hole."},
         {"key": "servo_travel", "label": "Servo Travel", "unit": "deg",
          "type": "number", "default": "60",
-         "help": "Rotation available each way, typically 45-60 degrees."},
+         "help": "Rotation available each way, typically 45-60 degrees.",
+         "min": 0, "max": 180},
         {"key": "aerodynamic_balance", "label": "Aerodynamic Balance",
          "type": "choice",
          "choices": ["None (plain hinge)", "Sealed gap", "Horn balanced"],
@@ -90,7 +89,8 @@ def run(inputs):
         servo_travel = units.positive(inputs, "servo_travel", "deg",
                                       "Servo travel", default=60.0)
         balance = inputs.get("aerodynamic_balance") or "None (plain hinge)"
-        friction = units.fraction(inputs, "friction_allowance", 0.25)
+        friction = units.fraction(inputs, "friction_allowance", 0.25,
+                                  "Friction allowance", maximum=3.0)
 
         air = atmosphere.at(altitude)
         q = 0.5 * air.density * velocity ** 2
@@ -185,7 +185,7 @@ def run(inputs):
             "Pushrod Force": {"value": pushrod_force, "unit": "N"},
         })
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

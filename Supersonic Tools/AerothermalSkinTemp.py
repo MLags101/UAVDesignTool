@@ -26,7 +26,8 @@ TOOL_METADATA = {
          "type": "number", "default": "0.3"},
         {"key": "material", "label": "Skin Material", "type": "choice",
          "choices": list(aerothermal.MATERIALS), "default": "Carbon/epoxy, 120 C cure"},
-        {"key": "emissivity", "label": "Surface Emissivity", "type": "number", "default": "0.85"},
+        {"key": "emissivity", "label": "Surface Emissivity", "type": "number", "default": "0.85",
+         "min": 0, "max": 1},
         {"key": "skin_thickness", "label": "Skin Thickness", "unit": "m", "type": "number",
          "default": "1.5 mm"},
         {"key": "skin_density", "label": "Skin Density", "unit": "kg/m^3", "type": "number",
@@ -34,7 +35,7 @@ TOOL_METADATA = {
         {"key": "skin_cp", "label": "Skin Specific Heat", "unit": "J/kg/K", "type": "number",
          "default": "900"},
         {"key": "dash_time", "label": "Time at This Condition", "unit": "s", "type": "number",
-         "default": "120"},
+         "default": "120", "min": 0},
     ],
 }
 

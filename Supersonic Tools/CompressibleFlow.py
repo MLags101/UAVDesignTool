@@ -31,7 +31,8 @@ TOOL_METADATA = {
                  "half-angle for cones. Ignored for isentropic and normal shock."},
         {"key": "branch", "label": "Oblique Shock Solution", "type": "choice",
          "choices": ["Weak", "Strong"], "default": "Weak"},
-        {"key": "gamma", "label": "Ratio of Specific Heats", "type": "number", "default": "1.4"},
+        {"key": "gamma", "label": "Ratio of Specific Heats", "type": "number", "default": "1.4",
+         "min": 1.01, "max": 1.67},
     ],
 }
 
@@ -93,7 +94,6 @@ def run(inputs):
                        "Pressure Ratio": {"value": fan["p2/p1"], "unit": ""}}
         elif mode == "Cone (Taylor-Maccoll)":
             cone = compressible.cone_flow(mach, math.radians(angle), gamma)
-            wedge = compressible.oblique_shock(mach, math.radians(angle), gamma=gamma)
             r.value("Cone half-angle", angle, "deg", 3)
             r.section("Cone Flow")
             r.value("Shock angle", cone["beta_deg"], "deg", 3)
@@ -101,8 +101,15 @@ def run(inputs):
             r.value("Surface p/p1", cone["pc/p1"], "", 4)
             r.value("Surface pressure coefficient", cone["cp"], "", 4)
             r.value("Recovery through shock", cone["p02/p01"], "", 5)
-            r.note(f"A {angle:g} deg wedge would have a {wedge['beta_deg']:.2f} deg shock and "
-                   f"p/p1 = {wedge['p2/p1']:.3f}: cones relieve three-dimensionally.")
+            try:
+                wedge = compressible.oblique_shock(mach, math.radians(angle), gamma=gamma)
+            except ValueError:
+                wedge = None
+                r.note(f"A {angle:g} deg wedge would detach its shock at this Mach number; "
+                       "cones relieve three-dimensionally.")
+            if wedge:
+                r.note(f"A {angle:g} deg wedge would have a {wedge['beta_deg']:.2f} deg shock and "
+                       f"p/p1 = {wedge['p2/p1']:.3f}: cones relieve three-dimensionally.")
             outputs = {"Shock Angle": {"value": cone["beta_deg"], "unit": "deg"},
                        "Surface Cp": {"value": cone["cp"], "unit": ""}}
         else:

@@ -34,13 +34,13 @@ TOOL_METADATA = {
          "default": "1.0", "min": 0.05, "max": 1.0,
          "help": "Tip chord divided by root chord. 1.0 is rectangular."},
         {"key": "sweep_deg", "label": "Quarter-Chord Sweep", "unit": "deg",
-         "type": "number", "default": "0"},
+         "type": "number", "default": "0", "min": -60, "max": 60},
         {"key": "dihedral", "label": "Dihedral", "unit": "deg", "type": "number",
-         "default": "0"},
+         "default": "0", "min": -45, "max": 45},
         {"key": "thickness", "label": "Thickness Ratio (t/c)", "type": "number",
-         "default": "0.12"},
+         "default": "0.12", "min": 0.01, "max": 0.4},
         {"key": "velocity", "label": "Reference Speed", "unit": "m/s",
-         "type": "number", "help": "Optional, for Reynolds numbers."},
+         "type": "number", "help": "Optional, for Reynolds numbers.", "min": 0},
     ],
 }
 
@@ -48,10 +48,10 @@ TOOL_METADATA = {
 def run(inputs):
     try:
         mode = inputs.get("mode") or "Area and aspect ratio"
-        taper = units.optional(inputs, "taper_ratio", "", 1.0) or 1.0
+        taper = units.optional(inputs, "taper_ratio", "", 1.0)
         sweep = units.optional(inputs, "sweep_deg", "deg", 0.0)
         dihedral = units.optional(inputs, "dihedral", "deg", 0.0)
-        thickness = units.optional(inputs, "thickness", "", 0.12) or 0.12
+        thickness = units.positive(inputs, "thickness", "", "Thickness", 0.12)
         velocity = units.optional(inputs, "velocity", "m/s", 0.0)
 
         if mode == "Span and root chord":
@@ -95,7 +95,7 @@ def run(inputs):
         r.text("  Tip LE offset is how far back to move the tip rib in CAD.")
 
         r.section("Aerodynamic Properties")
-        oswald = aero.oswald_efficiency(wing.aspect_ratio, sweep)
+        oswald = aero.oswald_efficiency(wing.aspect_ratio, wing.sweep_le_deg)
         lift_slope = aero.lift_curve_slope_3d(wing.aspect_ratio, sweep_qc_deg=sweep)
         r.value("Wetted area (both sides)", wing.wetted_area(thickness), "m^2", 4)
         r.value("Oswald efficiency (e)", oswald, "", 3)

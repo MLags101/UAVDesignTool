@@ -1,7 +1,6 @@
 """Reference and integration tests for the conceptual workbench."""
 import json
 import math
-import os
 from pathlib import Path
 import subprocess
 import sys

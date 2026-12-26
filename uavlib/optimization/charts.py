@@ -39,7 +39,8 @@ def chart_png(run, candidate, kind, axes=(0, 1)):
         ax.set(xlabel="Scaled objective 1; valid samples only", ylabel="Sample count")
     else:
         rows = candidate.get("endurance_history", []) if kind == "Endurance mission" else candidate["mission_history"]
-        jet = bool(rows and "fuel_used" in rows[0])
+        # Only the jet model records excess power; every other family records fuel too.
+        jet = bool(rows and "ps" in rows[0])
         rocket = bool(rows and "thrust" in rows[0]) and not jet
         if jet:
             field, label = ("fuel_used", "Fuel used (kg)") if kind == "Mission energy" else ("mach", "Mach")

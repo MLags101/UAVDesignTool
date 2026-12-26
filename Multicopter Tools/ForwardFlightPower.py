@@ -11,7 +11,6 @@ is invisible to a hover-only endurance calculation.
 """
 
 from uavlib import battery, geometry, plotting, propulsion, report, units
-from uavlib import atmosphere
 from uavlib.atmosphere import G
 
 TOOL_METADATA = {
@@ -38,7 +37,7 @@ TOOL_METADATA = {
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
         {"key": "cells", "label": "Battery Cells (S)", "type": "number",
-         "default": "4"},
+         "default": "4", "min": 1},
         {"key": "capacity", "label": "Battery Capacity", "unit": "Ah",
          "type": "number", "help": "Accepts mAh."},
         {"key": "depth_of_discharge", "label": "Usable Capacity", "unit": "%",
@@ -48,7 +47,7 @@ TOOL_METADATA = {
         {"key": "esc_eff", "label": "ESC Efficiency", "type": "number",
          "default": "0.95"},
         {"key": "avionics_power", "label": "Avionics / Payload Draw", "unit": "W",
-         "type": "number", "default": "8"},
+         "type": "number", "default": "8", "min": 0},
         {"key": "headwind", "label": "Headwind", "unit": "m/s", "type": "number",
          "default": "0", "help": "Reduces ground speed and therefore range."},
     ],
@@ -63,18 +62,22 @@ def run(inputs):
         diameter = units.positive(inputs, "rotor_diameter", "m", "Rotor diameter")
         flat_plate = units.positive(inputs, "flat_plate_area", "m^2",
                                     "Flat plate area", default=0.01)
-        fm = units.optional(inputs, "figure_of_merit", "", 0.65) or 0.65
+        fm = units.positive(inputs, "figure_of_merit", "", "Figure of merit", 0.65)
         altitude = units.optional(inputs, "altitude", "m", 0.0)
-        cells = int(units.optional(inputs, "cells", "", 4) or 4)
+        cells = int(units.positive(inputs, "cells", "", "Cell count", 4))
         capacity = units.positive(inputs, "capacity", "Ah", "Battery capacity")
-        dod = units.fraction(inputs, "depth_of_discharge", 0.80)
-        eta_motor = units.fraction(inputs, "motor_eff", 0.80)
-        eta_esc = units.fraction(inputs, "esc_eff", 0.95)
+        dod = units.fraction(inputs, "depth_of_discharge", 0.80,
+                             "Usable capacity", allow_zero=False)
+        eta_motor = units.fraction(inputs, "motor_eff", 0.80, "Motor efficiency",
+                                   allow_zero=False)
+        eta_esc = units.fraction(inputs, "esc_eff", 0.95, "ESC efficiency",
+                                 allow_zero=False)
         avionics = units.optional(inputs, "avionics_power", "W", 8.0)
         headwind = units.optional(inputs, "headwind", "m/s", 0.0)
 
         voltage = battery.nominal_voltage(cells, "LiPo")
         usable_wh = battery.usable_energy(voltage, capacity, dod)
+        pack_note = battery.check_pack_mass(voltage, capacity, "LiPo", mass)
         # Coaxial pairs share a disk, so momentum theory sees arms, not motors.
         disks = geometry.disk_count(frame)
         coaxial_factor = (1.0 / propulsion.COAXIAL_EFFICIENCY
@@ -84,8 +87,10 @@ def run(inputs):
             shaft = propulsion.forward_flight_power(
                 mass, v, diameter, disks, flat_plate, fm, altitude)
             if coaxial_factor != 1.0:
-                shaft = {key: value * coaxial_factor if key != "induced_velocity"
-                         else value for key, value in shaft.items()}
+                # Interference costs rotor power; airframe drag is unaffected.
+                shaft = dict(shaft, induced=shaft["induced"] * coaxial_factor,
+                             profile=shaft["profile"] * coaxial_factor)
+                shaft["total"] = shaft["induced"] + shaft["parasite"] + shaft["profile"]
             total = propulsion.electrical_power(shaft["total"], eta_motor,
                                                 eta_esc) + avionics
             return shaft, total
@@ -122,6 +127,8 @@ def run(inputs):
         r.value("Usable energy", usable_wh, "Wh", 1)
         if headwind:
             r.dual("Headwind", headwind, "m/s", "mph", 2)
+        if pack_note:
+            r.warn(pack_note)
 
         r.section("Hover")
         r.value("Hover power (electrical)", hover_power, "W", 1)
@@ -139,10 +146,15 @@ def run(inputs):
         r.value("  power saving vs hover",
                 100.0 * (1 - endurance_power / hover_power), "%", 1)
         r.blank()
-        r.dual("Best-range speed", best_range_v, "m/s", "mph", 2)
-        r.value("  power there", range_power, "W", 1)
-        r.value("  range", best_range_km, "km", 2)
-        if headwind:
+        makes_headway = best_range_km > 0
+        if makes_headway:
+            r.dual("Best-range speed", best_range_v, "m/s", "mph", 2)
+            r.value("  power there", range_power, "W", 1)
+            r.value("  range", best_range_km, "km", 2)
+        else:
+            r.warn(f"No range: the {headwind:g} m/s headwind is at least the "
+                   f"{samples[-1][0]:g} m/s top speed considered here.")
+        if headwind and makes_headway:
             r.dual("  ground speed", max(0.0, best_range_v - headwind),
                    "m/s", "mph", 2)
 
@@ -164,11 +176,11 @@ def run(inputs):
         r.bullet(f"Cruising at {best_endurance_v:.1f} m/s uses {saving:.0f}% "
                  f"less power than hovering: {endurance_minutes:.1f} minutes "
                  f"against {hover_minutes:.1f}.")
-        r.bullet(f"Maximum range is {best_range_km:.1f} km at "
-                 f"{best_range_v:.1f} m/s, which is faster than the "
-                 "best-endurance speed.")
-        if headwind > 0:
-            no_wind = max(s[2] for s in samples if True)
+        if makes_headway:
+            r.bullet(f"Maximum range is {best_range_km:.1f} km at "
+                     f"{best_range_v:.1f} m/s, which is faster than the "
+                     "best-endurance speed.")
+        if headwind > 0 and makes_headway:
             r.bullet(f"The {headwind:g} m/s headwind is already accounted for "
                      "in the range figure; fly faster into wind than you would "
                      "in still air.")

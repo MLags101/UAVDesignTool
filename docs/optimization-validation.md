@@ -4,7 +4,7 @@ Status: **engineering preview, not the fully qualified major release**.
 
 ## Verified in this workspace
 
-- Supersonic jet family (model 0.5.0-preview): gas dynamics pinned to NACA
+- Supersonic jet family (model 0.6.0-preview): gas dynamics pinned to NACA
   Report 1135, Sears–Haack wave drag, linear-theory limits, inlet recovery,
   turbojet scaling, a Concorde boom comparison and requirements-to-hardware
   forward equivalence. Details and open items in [supersonic.md](supersonic.md).
@@ -43,7 +43,12 @@ Build fixes discovered by execution: startup exceptions must be caught before
 GUI imports in worker mode; moocore distribution metadata must be included for
 pymoo's hypervolume dependencies.
 
-Latest local qualification: model `0.4.0-preview`, 2026-09-22. Python 3.12.14
+For model `0.6.0-preview` (2026-12-25) the 246 tests and the rebuilt executable's
+baseline, single-objective, Pareto and cancellation checks passed; the external
+adapter checks were not repeated.
+
+Latest full local qualification, including the built executable: model
+`0.4.0-preview`, 2026-09-22. Python 3.12.14
 ran 133 tests clean, including the offscreen Qt study roundtrip. The rebuilt
 `dist/UAVDesignTool.exe` passed baseline, single-objective, Pareto and
 cancellation smoke checks with Python removed from PATH. All five default

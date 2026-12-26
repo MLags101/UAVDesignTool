@@ -12,6 +12,7 @@ common aerofoil selection mistake.
 
 import math
 import os
+import re
 
 from uavlib import atmosphere, plotting, report, units
 
@@ -29,14 +30,15 @@ TOOL_METADATA = {
         {"key": "operating_cl", "label": "Operating CL", "type": "number",
          "help": "Optional: your cruise lift coefficient."},
         {"key": "mass", "label": "Total Mass", "unit": "kg", "type": "number",
-         "help": "Optional: with wing area and speed, derives the operating CL."},
+         "help": "Optional: with wing area and speed, derives the operating CL.",
+         "min": 0},
         {"key": "wing_area", "label": "Wing Area", "unit": "m^2",
-         "type": "number"},
+         "type": "number", "min": 0},
         {"key": "velocity", "label": "Cruise Speed", "unit": "m/s",
-         "type": "number"},
+         "type": "number", "min": 0},
         {"key": "chord", "label": "Reference Chord", "unit": "m",
          "type": "number", "help": "Optional: checks the polar's Reynolds "
-                                   "number against your actual one."},
+                                   "number against your actual one.", "min": 0},
     ],
 }
 
@@ -55,17 +57,13 @@ def parse_polar(path):
 
     for line in lines[:40]:
         lowered = line.lower()
-        if "re =" in lowered or "reynolds" in lowered:
-            cleaned = lowered.replace("re =", " ").replace("reynolds", " ")
-            cleaned = cleaned.replace("number", " ").replace("=", " ")
-            for token in cleaned.replace(",", "").split():
-                try:
-                    value = float(token.replace("e", "E"))
-                    if value > 1000:
-                        reynolds = value
-                        break
-                except ValueError:
-                    continue
+        # XFOIL prints the exponent apart from the number: "Re =   0.200 e 6".
+        found = re.search(r"\b(?:re\s*=|reynolds(?:\s+number)?\s*[=,:]?)\s*"
+                          r"(\d[\d,]*\.?\d*)(?:\s*e\s*([+-]?\d+))?", lowered)
+        if found and reynolds is None:
+            value = float(found.group(1).replace(",", "")) * 10.0 ** int(found.group(2) or 0)
+            if value > 1000:
+                reynolds = value
         if "mach" in lowered and mach is None:
             for token in lowered.replace("mach", " ").replace("=", " ").split():
                 try:
@@ -73,6 +71,15 @@ def parse_polar(path):
                     break
                 except ValueError:
                     continue
+
+    # The moment column depends on the source: XFOIL and Airfoil Tools both put
+    # the pressure drag CDp fourth and Cm fifth, shorter tables put Cm fourth.
+    cm_column = None
+    for line in lines:
+        names = line.lower().replace(",", " ").split()
+        if names and names[0] == "alpha" and "cm" in names:
+            cm_column = names.index("cm")
+            break
 
     rows = []
     for line in lines:
@@ -83,11 +90,12 @@ def parse_polar(path):
         if len(parts) < 3:
             continue
         try:
-            values = [float(p) for p in parts[:4]]
+            values = [float(p) for p in parts]
         except ValueError:
             continue
         alpha, cl, cd = values[0], values[1], values[2]
-        cm = values[3] if len(values) > 3 else 0.0
+        column = cm_column if cm_column is not None else 4 if len(values) > 4 else 3
+        cm = values[column] if len(values) > column else 0.0
         # Filter out header rows that happen to parse, and impossible drag.
         if not (-40 <= alpha <= 40) or cd <= 0 or cd > 1.0 or abs(cl) > 4:
             continue
@@ -143,7 +151,7 @@ def run(inputs):
         # Lift-curve slope over the linear region.
         linear = [row for row in rows if -4 <= row["alpha"] <= 6]
         slope = None
-        if len(linear) >= 2:
+        if len(linear) >= 2 and linear[-1]["alpha"] > linear[0]["alpha"]:
             slope = ((linear[-1]["cl"] - linear[0]["cl"])
                      / (linear[-1]["alpha"] - linear[0]["alpha"]))
 

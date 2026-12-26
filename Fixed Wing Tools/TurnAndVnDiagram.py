@@ -33,15 +33,16 @@ TOOL_METADATA = {
          "default": "0.035"},
         {"key": "limit_load", "label": "Positive Limit Load", "unit": "g",
          "type": "number", "default": "6.0",
-         "help": "3.8 for a trainer, 6 for sport, 9-12 for aerobatic."},
+         "help": "3.8 for a trainer, 6 for sport, 9-12 for aerobatic.", "min": 1.01},
         {"key": "negative_limit", "label": "Negative Limit Load", "unit": "g",
          "type": "number", "default": "-3.0"},
         {"key": "v_max", "label": "Never-Exceed Speed (Vne)", "unit": "m/s",
-         "type": "number", "help": "Blank estimates it as 1.4x cruise."},
+         "type": "number", "help": "Blank estimates it as 1.4x cruise.", "min": 0},
         {"key": "cruise_speed", "label": "Cruise Speed", "unit": "m/s",
          "type": "number"},
         {"key": "available_power", "label": "Available Power", "unit": "W",
-         "type": "number", "help": "Optional: gives the sustained turn limit."},
+         "type": "number", "help": "Optional: gives the sustained turn limit.",
+         "min": 0},
         {"key": "prop_efficiency", "label": "Propeller Efficiency",
          "type": "number", "default": "0.65"},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
@@ -49,7 +50,7 @@ TOOL_METADATA = {
         {"key": "gust_velocity", "label": "Gust Velocity", "unit": "m/s",
          "type": "number", "default": "7.5",
          "help": "Vertical gust for the gust envelope. 7.5 m/s is a typical "
-                 "rough-air value."},
+                 "rough-air value.", "min": 0},
     ],
 }
 
@@ -67,7 +68,8 @@ def run(inputs):
         cruise = units.positive(inputs, "cruise_speed", "m/s", "Cruise speed")
         v_max = units.optional(inputs, "v_max", "m/s", 0.0) or cruise * 1.4
         available_power = units.optional(inputs, "available_power", "W", 0.0)
-        eta_prop = units.fraction(inputs, "prop_efficiency", 0.65)
+        eta_prop = units.fraction(inputs, "prop_efficiency", 0.65,
+                                  "Propeller efficiency", allow_zero=False)
         altitude = units.optional(inputs, "altitude", "m", 0.0)
         gust = units.optional(inputs, "gust_velocity", "m/s", 7.5)
 
@@ -143,26 +145,21 @@ def run(inputs):
         if available_power > 0:
             r.section("Sustained Turn")
             best_n, best_v, best_radius = 1.0, cruise, float("inf")
-            for i in range(1, 501):
-                v = i * 0.1
-                if v < v_stall or v > v_max:
+            for i in range(501):
+                v = v_stall + (v_max - v_stall) * i / 500.0
+                if v_max <= v_stall:
+                    break
+                lift_unit = 0.5 * air.density * v ** 2 * wing_area
+                # Power available must cover drag, which fixes the largest CL;
+                # the stall and the structure cap it too.
+                induced = available_power * eta_prop / (v * lift_unit) - cd0
+                if induced <= 0:
                     continue
-                q = 0.5 * air.density * v ** 2
-                # Power available must cover drag at load factor n.
-                thrust_power = available_power * eta_prop
-                for j in range(1, 201):
-                    n = 1.0 + j * 0.05
-                    if n > limit_load:
-                        break
-                    cl = n * weight / (q * wing_area)
-                    if cl > cl_max:
-                        break
-                    drag = q * wing_area * aero.drag_polar(cl, cd0, k)
-                    if drag * v > thrust_power:
-                        break
-                    if n > best_n:
-                        best_n, best_v = n, v
-                        best_radius = v ** 2 / (G * math.sqrt(max(n ** 2 - 1, 1e-9)))
+                n = min(limit_load,
+                        min(cl_max, math.sqrt(induced / k)) * lift_unit / weight)
+                if n > best_n:
+                    best_n, best_v = n, v
+                    best_radius = v ** 2 / (G * math.sqrt(max(n ** 2 - 1, 1e-9)))
             if best_n > 1.0:
                 r.value("Max sustained load factor", best_n, "g", 2)
                 r.dual("  at speed", best_v, "m/s", "mph", 2)
@@ -180,8 +177,8 @@ def run(inputs):
 
         r.section("Gust Envelope")
         # Sharp-edged gust load factor with the standard alleviation factor.
-        mu = 2.0 * wing_loading / (air.density * aero.dynamic_pressure(1, altitude)
-                                   * 2 * lift_slope * 1.0)
+        # Mass ratio mu = 2 (W/S) / (rho g c a), with c the mean chord.
+        mu = 2.0 * wing_loading / (air.density * G * wing_area / span * lift_slope)
         gust_alleviation = 0.88 * mu / (5.3 + mu) if mu > 0 else 0.8
         gust_alleviation = max(0.3, min(gust_alleviation, 1.0))
         rows = []
@@ -189,7 +186,8 @@ def run(inputs):
             delta_n = (gust_alleviation * air.density * v * lift_slope * gust
                        / (2.0 * wing_loading))
             rows.append([f"{v:.1f}", f"{1 + delta_n:.2f}", f"{1 - delta_n:.2f}",
-                         "EXCEEDS" if 1 + delta_n > limit_load else "ok"])
+                         "EXCEEDS" if 1 + delta_n > limit_load
+                         or 1 - delta_n < negative_limit else "ok"])
         r.value("Gust velocity", gust, "m/s", 1)
         r.value("Gust alleviation factor", gust_alleviation, "", 3)
         r.blank()
@@ -200,7 +198,11 @@ def run(inputs):
             r.warn(f"A {gust:g} m/s gust at Vne would produce "
                    f"{1 + delta_vne:.1f} g, beyond the {limit_load:g} g limit. "
                    "Reduce speed in rough air.")
-        else:
+        if 1 - delta_vne < negative_limit:
+            r.warn(f"A downward {gust:g} m/s gust at Vne would produce "
+                   f"{1 - delta_vne:.1f} g, beyond the {negative_limit:g} g negative "
+                   "limit. Reduce speed in rough air.")
+        if negative_limit <= 1 - delta_vne and 1 + delta_vne <= limit_load:
             r.bullet("The airframe tolerates the specified gust throughout the "
                      "speed range.")
         if wing_loading < 40:

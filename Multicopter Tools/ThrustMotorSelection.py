@@ -9,8 +9,9 @@ Thrust-to-weight is the single number that decides how a multirotor feels:
 below 2:1 it can barely hold station in wind, and above 4:1 it is aerobatic.
 """
 
+import math
+
 from uavlib import battery, geometry, plotting, propulsion, report, units
-from uavlib import atmosphere
 from uavlib.atmosphere import G
 
 TOOL_METADATA = {
@@ -31,10 +32,10 @@ TOOL_METADATA = {
         {"key": "rotor_diameter", "label": "Rotor Diameter", "unit": "m",
          "type": "number", "help": "Accepts '10 in' or '10x4.7'."},
         {"key": "rotor_pitch", "label": "Rotor Pitch", "unit": "m",
-         "type": "number", "help": "Accepts inches, e.g. '4.7 in'."},
-        {"key": "kv", "label": "Motor Kv", "unit": "rpm/V", "type": "number"},
+         "type": "number", "help": "Accepts inches, e.g. '4.7 in'.", "min": 0},
+        {"key": "kv", "label": "Motor Kv", "unit": "rpm/V", "type": "number", "min": 0},
         {"key": "cells", "label": "Battery Cells (S)", "type": "number",
-         "default": "4"},
+         "default": "4", "min": 1},
         {"key": "figure_of_merit", "label": "Figure of Merit", "type": "number",
          "default": "0.65", "min": 0.3, "max": 0.85},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
@@ -42,9 +43,9 @@ TOOL_METADATA = {
         {"key": "motor_eff", "label": "Motor Efficiency", "type": "number",
          "default": "0.80"},
         {"key": "capacity", "label": "Battery Capacity", "unit": "Ah",
-         "type": "number", "help": "Optional, for the C-rate check."},
+         "type": "number", "help": "Optional, for the C-rate check.", "min": 0},
         {"key": "pack_c_rating", "label": "Pack C Rating", "type": "number",
-         "help": "Optional, for the C-rate check."},
+         "help": "Optional, for the C-rate check.", "min": 0},
     ],
 }
 
@@ -79,10 +80,11 @@ def run(inputs):
         diameter = units.positive(inputs, "rotor_diameter", "m", "Rotor diameter")
         pitch = units.optional(inputs, "rotor_pitch", "m", 0.0)
         kv = units.optional(inputs, "kv", "", 0.0)
-        cells = int(units.optional(inputs, "cells", "", 4) or 4)
-        fm = units.optional(inputs, "figure_of_merit", "", 0.65) or 0.65
+        cells = int(units.positive(inputs, "cells", "", "Cell count", 4))
+        fm = units.positive(inputs, "figure_of_merit", "", "Figure of merit", 0.65)
         altitude = units.optional(inputs, "altitude", "m", 0.0)
-        eta_motor = units.fraction(inputs, "motor_eff", 0.80)
+        eta_motor = units.fraction(inputs, "motor_eff", 0.80, "Motor efficiency",
+                                   allow_zero=False)
         capacity = units.optional(inputs, "capacity", "Ah", 0.0)
         pack_c = units.optional(inputs, "pack_c_rating", "", 0.0)
 
@@ -122,7 +124,9 @@ def run(inputs):
         r.value("Required max thrust per motor", required_thrust, "N", 3)
         r.value("  in grams", required_thrust / G * 1000, "g", 0)
         r.value("Total required thrust", required_thrust * effective, "N", 2)
-        r.value("Hover throttle", 100.0 / target_twr, "%", 1)
+        hover_throttle = 100.0 * propulsion.hover_throttle(target_twr)
+        r.value("Hover throttle", hover_throttle, "%", 1,
+                note="thrust goes as throttle squared")
         r.blank()
         r.text(f"  {twr_note(target_twr)}")
 
@@ -181,21 +185,26 @@ def run(inputs):
                        "efficiency; reduce Kv or prop diameter.")
 
             if capacity > 0:
-                total_current = prop_shaft / eta_motor * frame.motors / voltage
+                total_current = (propulsion.electrical_power(prop_shaft, eta_motor)
+                                 * frame.motors / voltage)
                 required_c = battery.c_rate(total_current, capacity)
                 r.blank()
                 r.value("Full-throttle current", total_current, "A", 1)
                 r.value("Required C rate", required_c, "C", 1)
                 if pack_c > 0:
-                    r.text(f"  {battery.c_rating_note(required_c, pack_c)}")
+                    note = battery.c_rating_note(required_c, pack_c)
+                    if required_c > pack_c:
+                        r.warn(note)
+                    else:
+                        r.text(f"  {note}")
 
         r.section("Thrust-to-Weight Reference")
         r.table(["T/W", "Hover throttle", "Use"], [
-            ["1.5:1", "67%", "Not recommended"],
-            ["2:1", "50%", "Camera / survey"],
-            ["3:1", "33%", "General sport"],
-            ["5:1", "20%", "Freestyle"],
-            ["8:1+", "13%", "Racing"],
+            ["1.5:1", "82%", "Not recommended"],
+            ["2:1", "71%", "Camera / survey"],
+            ["3:1", "58%", "General sport"],
+            ["5:1", "45%", "Freestyle"],
+            ["8:1+", "35%", "Racing"],
         ])
 
         figures = []
@@ -213,15 +222,17 @@ def run(inputs):
                 figures.append(plotting.line_chart(
                     "Thrust and Power vs Throttle", "Throttle (%)",
                     "Thrust per motor (g)", [("Thrust", throttles, thrusts)],
-                    markers=[(f"Hover {100 / target_twr:.0f}%",
-                              100 / target_twr, hover_thrust / G * 1000)]))
+                    markers=[(f"Hover thrust {hover_thrust / G * 1000:.0f} g",
+                              100 * min(1.0, math.sqrt(hover_thrust / G * 1000
+                                                       / thrusts[-1])),
+                              hover_thrust / G * 1000)]))
             except Exception:
                 r.note("Chart could not be generated.")
 
         return report.result(r, outputs={
             "Thrust per Motor Required": {"value": required_thrust, "unit": "N"},
             "Hover Thrust per Motor": {"value": hover_thrust, "unit": "N"},
-            "Hover Throttle": {"value": 100.0 / target_twr, "unit": "%"},
+            "Hover Throttle": {"value": hover_throttle, "unit": "%"},
             "Max Current": {"value": max_elec * frame.motors / voltage, "unit": "A"},
         }, figures=figures)
 

@@ -28,6 +28,8 @@ def tube_properties(outer_diameter: float, wall: float) -> dict:
     """
     if outer_diameter <= 0 or wall <= 0:
         raise ValueError("Diameter and wall thickness must be greater than zero.")
+    if 2.0 * wall > outer_diameter * (1.0 + 1e-9):
+        raise ValueError("Wall thickness cannot exceed half the tube diameter.")
     inner_diameter = max(0.0, outer_diameter - 2.0 * wall)
     i = math.pi * (outer_diameter ** 4 - inner_diameter ** 4) / 64.0
     area = math.pi * (outer_diameter ** 2 - inner_diameter ** 2) / 4.0
@@ -36,6 +38,8 @@ def tube_properties(outer_diameter: float, wall: float) -> dict:
 
 
 def solid_rod_properties(diameter: float) -> dict:
+    if diameter <= 0:
+        raise ValueError("Rod diameter must be greater than zero.")
     i = math.pi * diameter ** 4 / 64.0
     return {"I": i, "section_modulus": i / (diameter / 2.0),
             "area": math.pi * diameter ** 2 / 4.0, "inner_diameter": 0.0}
@@ -43,6 +47,8 @@ def solid_rod_properties(diameter: float) -> dict:
 
 def rectangular_properties(width: float, height: float) -> dict:
     """Rectangular spar cap or sheet, bending about the horizontal axis."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Section width and height must be greater than zero.")
     i = width * height ** 3 / 12.0
     return {"I": i, "section_modulus": i / (height / 2.0),
             "area": width * height, "inner_diameter": 0.0}
@@ -194,7 +200,7 @@ def deflection_note(deflection: float, length: float) -> str:
 
 
 # ------------------------------------------------------- panel flutter
-PANEL_FLUTTER_CRITICAL = 512.0  # 2-D simply supported panel, piston theory
+PANEL_FLUTTER_CRITICAL = 343.0  # 2-D simply supported panel, piston theory
 
 
 def panel_flutter(mach, dynamic_pressure, panel_length, thickness, modulus,
@@ -202,14 +208,17 @@ def panel_flutter(mach, dynamic_pressure, panel_length, thickness, modulus,
     """Piston-theory flutter parameter lambda = 2 q a^3 / (beta D) for a skin panel.
 
     ``panel_length`` is the streamwise length between supports. Flutter is
-    predicted when lambda exceeds ``critical`` (512 for a 2-D simply supported
-    panel; clamped edges raise it). Piston theory is unconservative below about
+    predicted when lambda exceeds ``critical`` (343 for a 2-D simply supported
+    panel, 636 for a clamped one; a square simply supported panel reaches 512,
+    but wide panels do not, so the lower 2-D value is the default). Piston theory is unconservative below about
     Mach 1.4 -- treat it as a screen, not a clearance.
     """
     if mach <= 1.0:
         raise ValueError("Panel flutter screening applies to supersonic flight.")
     if min(dynamic_pressure, panel_length, thickness, modulus) <= 0:
         raise ValueError("Panel flutter inputs must be positive.")
+    if not 0.0 <= poisson < 0.5:
+        raise ValueError("Poisson's ratio must be at least 0 and below 0.5.")
     beta = math.sqrt(mach ** 2 - 1.0)
     rigidity = modulus * thickness ** 3 / (12.0 * (1.0 - poisson ** 2))
     parameter = 2.0 * dynamic_pressure * panel_length ** 3 / (beta * rigidity)

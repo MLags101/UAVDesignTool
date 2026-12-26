@@ -1,5 +1,4 @@
 """Portable, atomic study files and immutable run snapshots."""
-from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 import csv
@@ -45,7 +44,10 @@ class StudyStore:
         return relative
 
     def load_study(self, relative):
-        return StudyDefinition.from_dict(json.loads(project_path(self.root, relative).read_text(encoding="utf-8")))
+        data = json.loads(project_path(self.root, relative).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or "vehicle" not in data:
+            raise ValueError(f"Not a study file: {relative}")
+        return StudyDefinition.from_dict(data)
 
     def save_run(self, study, result):
         relative = f"Optimization/runs/{uuid.uuid4().hex}"
@@ -56,6 +58,40 @@ class StudyStore:
         atomic_json(folder / "manifest.json", {"created": datetime.now(timezone.utc).isoformat(),
                     "input_hash": study.fingerprint(), "model_version": MODEL_VERSION})
         return relative
+
+    def discover(self, studies, runs):
+        """Add studies and runs on disk that an index does not list yet.
+
+        The MCP server and scripts write straight into the Optimization folder,
+        so the project's own lists can be behind. Unreadable files are skipped.
+        Returns the number of entries added.
+        """
+        added = 0
+        known = {entry.get("path") for entry in studies}
+        for path in sorted((self.root / "Optimization" / "studies").glob("*.json")):
+            relative = path.relative_to(self.root).as_posix()
+            if relative in known:
+                continue
+            try:
+                studies.append({"name": self.load_study(relative).name, "path": relative})
+                added += 1
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+        known = {entry.get("path") for entry in runs}
+        for folder in sorted((self.root / "Optimization" / "runs").glob("*")):
+            relative = folder.relative_to(self.root).as_posix()
+            if relative in known or not (folder / "result.json").is_file():
+                continue
+            try:
+                study = self.load_study(f"{relative}/study.json")
+                result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+                runs.append({"study": study.name, "path": relative,
+                             "status": str(result.get("status", "unknown")),
+                             "input_hash": result.get("input_hash", "")})
+                added += 1
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+        return added
 
     def import_data(self, source):
         source = Path(source)

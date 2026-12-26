@@ -193,8 +193,7 @@ def induced_drag_factor(mach, aspect_ratio, le_sweep_deg=0.0, taper=0.5,
     suction is recovered (sharp thin edges ~0.1-0.3, rounded edges higher).
     """
     check_mach(mach)
-    quarter = sweep_at(0.25, le_sweep_deg, aspect_ratio, taper)
-    oswald = aero.oswald_efficiency(aspect_ratio, quarter)
+    oswald = aero.oswald_efficiency(aspect_ratio, le_sweep_deg)
     k_full = 1.0 / (math.pi * aspect_ratio * oswald)
 
     def supersonic(m):
@@ -220,6 +219,7 @@ def skin_friction(reynolds, mach, length, roughness=SMOOTH_PAINT, laminar_fracti
     """Raymer flat-plate skin friction with compressibility and roughness cut-off."""
     if reynolds <= 0 or length <= 0:
         raise ValueError("Reynolds number and length must be positive.")
+    reynolds = max(reynolds, 1000.0)  # below this neither correlation means anything
     if roughness > 0:
         ratio = (length / roughness) ** 1.053
         subsonic_cut = 38.21 * ratio
@@ -329,6 +329,12 @@ class Configuration:
     ac_supersonic: float = 0.45
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
 
+    def __setattr__(self, name, value):
+        # Cached results belong to the old geometry once any field changes.
+        object.__setattr__(self, name, value)
+        if name != "_cache" and "_cache" in self.__dict__:
+            self._cache.clear()
+
     def __post_init__(self):
         for name in ("wing_area", "aspect_ratio", "body_length", "body_diameter",
                      "thickness_ratio", "nose_fineness", "tail_arm"):
@@ -345,6 +351,8 @@ class Configuration:
             raise ValueError("Inlet capture area must be smaller than the body cross-section.")
         if not 0.05 <= self.boattail_fraction <= 0.5:
             raise ValueError("Boattail fraction must be between 0.05 and 0.5 of body length.")
+        if self.body_diameter >= math.sqrt(self.aspect_ratio * self.wing_area):
+            raise ValueError("Fuselage diameter must be smaller than the wing span.")
         if self.nose_length + self.boattail_fraction * self.body_length >= self.body_length:
             raise ValueError("Body too short for its nose; raise length or reduce nose fineness.")
 
@@ -553,6 +561,8 @@ class Configuration:
 
     def drag(self, mach, altitude, weight, load_factor=1.0):
         """Drag force (N) and CL for level flight at ``load_factor`` g."""
+        if mach <= 0:
+            raise ValueError("Mach number must be greater than zero for level flight.")
         air = atmosphere.at(altitude)
         q = 0.5 * air.density * (mach * air.sound_speed) ** 2
         cl = load_factor * weight / (q * self.wing_area)

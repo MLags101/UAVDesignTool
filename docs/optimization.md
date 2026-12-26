@@ -28,7 +28,8 @@ desktop/build environment, or `requirements.txt` for source use. Start
 
 Studies require **Save study** to save editor changes. Running saves the study
 first. **Duplicate** creates a separate study. Runs are immutable snapshots; open
-saved runs to inspect earlier designs or use the comparison table. A changed
+saved runs to inspect earlier designs or use the comparison table. Studies and runs
+that another program, such as the MCP server, saved in the project are listed too. A changed
 study or imported data file cannot apply an older result as current.
 
 ## Two workflows
@@ -115,7 +116,8 @@ physical endurance limit. `endurance_time_limit` is a declared numerical bound
 
 ## Trade studies
 
-The specification box in Run accepts:
+Tab 5 has forms for sweeps and uncertainty studies. The same specification can be
+edited as JSON under Advanced:
 
 ```json
 {"kind":"grid","axes":{"wing_area":[0.5,0.7,0.9],"aspect_ratio":[6,8,10]}}
@@ -200,7 +202,8 @@ Every full record is flushed and fsynced before the next evaluation starts.
 Cancellation is cooperative between evaluations and enforced after three seconds
 in the GUI. Optimization, sweeps, uncertainty and sensitivity all support it.
 The GUI recovers completed evaluations after forced termination; after restarting
-the app, use **Recover interrupted run** and select its pending directory.
+the app, use **Recover interrupted run** in the workspace's More menu and select
+its pending directory.
 The headless equivalent is `uavlib.optimization.worker.recover(folder)` after the
 worker exits. Recovery requires the original model version and unchanged request.
 An incomplete final journal record is ignored; corrupt completed records cause

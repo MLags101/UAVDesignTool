@@ -1,9 +1,10 @@
 """Chart helpers for tools that return figures.
 
 Tools call :func:`figure` and get back PNG bytes, which the application renders
-inline and can attach to a project stage. matplotlib is imported lazily and
-forced onto the Agg backend so nothing tries to open a window from the worker
-thread.
+inline and can attach to a project stage. matplotlib is imported lazily, and
+figures are built directly on an Agg canvas rather than through pyplot: pyplot
+keeps every figure in process-wide state, which is not safe from the worker
+threads tools run on and leaks a figure whenever a chart fails part-way.
 """
 
 import io
@@ -20,26 +21,21 @@ def available() -> bool:
     global _AVAILABLE
     if _AVAILABLE is None:
         try:
-            import matplotlib
-            matplotlib.use("Agg", force=True)
-            import matplotlib.pyplot  # noqa: F401
+            from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: F401
+            from matplotlib.figure import Figure  # noqa: F401
             _AVAILABLE = True
         except Exception:
             _AVAILABLE = False
     return _AVAILABLE
 
 
-def _pyplot():
-    import matplotlib
-    matplotlib.use("Agg", force=True)
-    import matplotlib.pyplot as plt
-    return plt
-
-
 def new_axes(width=7.0, height=4.5, dpi=140):
     """Create a themed figure and axes."""
-    plt = _pyplot()
-    fig, ax = plt.subplots(figsize=(width, height), dpi=dpi)
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    fig = Figure(figsize=(width, height), dpi=dpi)
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot()
     ax.grid(True, alpha=0.25, linewidth=0.7)
     ax.set_axisbelow(True)
     for spine in ("top", "right"):
@@ -48,11 +44,11 @@ def new_axes(width=7.0, height=4.5, dpi=140):
 
 
 def to_png(fig, close=True) -> bytes:
-    """Render a figure to PNG bytes."""
+    """Render a figure to PNG bytes. ``close`` releases its artists afterwards."""
     buffer = io.BytesIO()
     fig.savefig(buffer, format="png", bbox_inches="tight", facecolor="white")
     if close:
-        _pyplot().close(fig)
+        fig.clear()
     return buffer.getvalue()
 
 
@@ -160,11 +156,12 @@ def scatter_layout(title, positions, labels=None, circles=None,
     fig, ax = new_axes(width, height)
 
     if circles:
+        from matplotlib.patches import Circle
         for (x, y), radius in circles:
-            ax.add_patch(_pyplot().Circle((x, y), radius, fill=True, alpha=0.15,
-                                          color=PALETTE[0]))
-            ax.add_patch(_pyplot().Circle((x, y), radius, fill=False,
-                                          color=PALETTE[0], linewidth=1.2))
+            ax.add_patch(Circle((x, y), radius, fill=True, alpha=0.15,
+                                color=PALETTE[0]))
+            ax.add_patch(Circle((x, y), radius, fill=False,
+                                color=PALETTE[0], linewidth=1.2))
 
     xs = [p[0] for p in positions]
     ys = [p[1] for p in positions]
@@ -197,7 +194,7 @@ def contour_chart(title, x_label, y_label, xs, ys, values, levels=None, paths=No
     import numpy as np
     fig, ax = new_axes(width, height)
     grid = np.array([[np.nan if v is None else v for v in row] for row in values], dtype=float)
-    filled = ax.contourf(xs, ys, grid, levels=levels or 14, cmap="viridis", alpha=0.85)
+    filled = ax.contourf(xs, ys, grid, levels=14 if levels is None else levels, cmap="viridis", alpha=0.85)
     fig.colorbar(filled, ax=ax, shrink=0.9)
     if zero_line and np.nanmin(grid) < 0 < np.nanmax(grid):
         ax.contour(xs, ys, grid, levels=[0.0], colors="#e74c3c", linewidths=2.0)

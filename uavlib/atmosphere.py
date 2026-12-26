@@ -82,6 +82,8 @@ def at(altitude_m: float) -> Atmosphere:
     call fails instead of extrapolating an isothermal stratosphere.
     """
     h = float(altitude_m)
+    if math.isnan(h):
+        raise ValueError("Altitude must be a number.")
     if h < 0.0:
         h = 0.0
     if h > GEOPOTENTIAL_LIMIT:
@@ -124,13 +126,20 @@ def density_from_conditions(pressure_pa: float, temperature_c: float,
     on a hot, humid flying day. ``relative_humidity`` is 0-1.
     """
     t_k = temperature_c + 273.15
-    if relative_humidity <= 0:
+    if t_k <= 0 or pressure_pa <= 0:
+        raise ValueError("Pressure and absolute temperature must be greater than zero.")
+    if not 0.0 <= relative_humidity <= 1.0:
+        raise ValueError("Relative humidity must be between 0 and 1 (100%).")
+    if relative_humidity == 0:
         return pressure_pa / (R_AIR * t_k)
 
     # Saturation vapour pressure, Tetens' formula (Pa).
     p_sat = 610.78 * math.exp(17.27 * temperature_c / (temperature_c + 237.3))
-    p_vapour = min(relative_humidity, 1.0) * p_sat
+    p_vapour = relative_humidity * p_sat
     p_dry = pressure_pa - p_vapour
+    if p_dry < 0:
+        raise ValueError("Vapour pressure exceeds the air pressure; check the "
+                         "temperature, pressure and humidity.")
     return (p_dry / (R_AIR * t_k)) + (p_vapour / (461.495 * t_k))
 
 

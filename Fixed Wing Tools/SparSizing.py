@@ -28,9 +28,9 @@ TOOL_METADATA = {
         {"key": "span", "label": "Wing Span", "unit": "m", "type": "number"},
         {"key": "load_factor", "label": "Design Load Factor", "unit": "g",
          "type": "number", "default": "4.0",
-         "help": "Manoeuvre limit. 3-4 for a trainer, 6-9 for aerobatic."},
+         "help": "Manoeuvre limit. 3-4 for a trainer, 6-9 for aerobatic.", "min": 0.1},
         {"key": "safety_factor", "label": "Safety Factor", "type": "number",
-         "default": "1.5"},
+         "default": "1.5", "min": 1, "max": 10},
         {"key": "distribution", "label": "Lift Distribution", "type": "choice",
          "choices": ["Elliptical", "Uniform (conservative)"],
          "default": "Elliptical"},
@@ -48,10 +48,10 @@ TOOL_METADATA = {
         {"key": "dim_b", "label": "Wall / Height / Cap Thickness", "unit": "m",
          "type": "number",
          "help": "Tube: wall thickness. Rectangular: height. Cap and web: cap "
-                 "thickness. Not used for a solid rod."},
+                 "thickness. Not used for a solid rod.", "min": 0},
         {"key": "dim_c", "label": "Cap Separation", "unit": "m", "type": "number",
          "help": "Cap and web only: distance between the caps, roughly the "
-                 "aerofoil thickness at the spar."},
+                 "aerofoil thickness at the spar.", "min": 0},
     ],
 }
 
@@ -62,7 +62,7 @@ def run(inputs):
         span = units.positive(inputs, "span", "m", "Span")
         load_factor = units.positive(inputs, "load_factor", "", "Load factor",
                                      default=4.0)
-        safety = units.optional(inputs, "safety_factor", "", 1.5) or 1.5
+        safety = units.positive(inputs, "safety_factor", "", "Safety factor", 1.5)
         distribution = inputs.get("distribution") or "Elliptical"
         section_type = inputs.get("section") or "Round tube"
         material_name = inputs.get("material") or "Carbon fibre tube (pultruded)"
@@ -165,8 +165,9 @@ def run(inputs):
 
         r.section("Verdict")
         if margin < 0:
-            r.warn(f"FAILS. Stress exceeds the allowable by "
-                   f"{-margin * 100:.0f}% at the design load. This spar will "
+            over = stress * safety / material["sigma"] - 1.0
+            r.warn(f"FAILS. Stress with the safety factor exceeds the allowable by "
+                   f"{over * 100:.0f}% at the design load. This spar will "
                    "break before reaching the limit load factor.")
             required_z = structures.required_section_modulus(
                 root_moment, material["sigma"], safety)
@@ -174,15 +175,15 @@ def run(inputs):
             r.value("Ratio needed", required_z / section["section_modulus"],
                     "x current", 2)
         elif margin < 0.2:
-            r.warn(f"Marginal: only {margin * 100:.0f}% above the allowable "
-                   "stress. Little tolerance for a hard landing or a "
+            r.warn(f"Marginal: only {margin * 100:.0f}% strength in hand beyond the "
+                   "safety factor. Little tolerance for a hard landing or a "
                    "material flaw.")
         elif margin > 3:
             r.bullet(f"Very conservative ({margin:.1f} margin). A lighter "
                      "section would still carry the load.")
         else:
-            r.bullet(f"Adequate: {margin * 100:.0f}% margin above the "
-                     "allowable stress at the design load.")
+            r.bullet(f"Adequate: {margin * 100:.0f}% strength in hand beyond the "
+                     "safety factor at the design load.")
 
         if deflection / half_span > 0.05:
             r.warn("Tip deflection above 5% of semi-span will change the "
@@ -195,6 +196,8 @@ def run(inputs):
         rows = []
         for scale in (0.8, 0.9, 1.0, 1.1, 1.25):
             if section_type == "Round tube":
+                if 2 * dim_b > dim_a * scale:
+                    continue  # the wall no longer fits this diameter
                 scaled = structures.tube_properties(dim_a * scale, dim_b)
                 label = f"{dim_a * scale * 1000:.1f} mm OD"
             elif section_type == "Solid rod":
@@ -225,8 +228,10 @@ def run(inputs):
                     y = half_span * i / 40.0
                     eta = y / half_span if half_span else 0
                     if distribution == "Elliptical":
-                        # Moment falls off faster than linearly outboard.
-                        remaining = (1 - eta ** 2) ** 1.5
+                        # Integral of the outboard elliptical load times its
+                        # arm, relative to the root value.
+                        remaining = ((1 - eta ** 2) ** 1.5 - 1.5 * eta
+                                     * (math.acos(eta) - eta * math.sqrt(1 - eta ** 2)))
                     else:
                         remaining = (1 - eta) ** 2
                     stations.append(y)

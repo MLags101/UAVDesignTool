@@ -32,18 +32,19 @@ TOOL_METADATA = {
          "default": "1.4", "help": "From the aerofoil polar at your Reynolds "
                                    "number. The 3D wing gets about 0.9 of this."},
         {"key": "sweep", "label": "Quarter-Chord Sweep", "unit": "deg",
-         "type": "number", "default": "0"},
+         "type": "number", "default": "0", "min": -60, "max": 60},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
         {"key": "velocity", "label": "Current Airspeed", "unit": "m/s",
-         "type": "number", "help": "Optional: gives the current flight state."},
+         "type": "number", "help": "Optional: gives the current flight state.",
+         "min": 0},
         {"key": "cd0", "label": "Parasite Drag (CD0)", "type": "number",
          "default": "0.035"},
         {"key": "load_factor", "label": "Load Factor", "unit": "g",
-         "type": "number", "default": "1.0"},
+         "type": "number", "default": "1.0", "min": 0.1},
         {"key": "limit_load", "label": "Structural Limit Load", "unit": "g",
          "type": "number", "default": "6.0",
-         "help": "Used to find the manoeuvre (corner) speed."},
+         "help": "Used to find the manoeuvre (corner) speed.", "min": 1},
     ],
 }
 
@@ -59,8 +60,8 @@ def run(inputs):
         altitude = units.optional(inputs, "altitude", "m", 0.0)
         velocity = units.optional(inputs, "velocity", "m/s", 0.0)
         cd0 = units.positive(inputs, "cd0", "", "CD0", default=0.035)
-        load_factor = units.optional(inputs, "load_factor", "", 1.0) or 1.0
-        limit_load = units.optional(inputs, "limit_load", "", 6.0) or 6.0
+        load_factor = units.positive(inputs, "load_factor", "", "Load factor", 1.0)
+        limit_load = units.positive(inputs, "limit_load", "", "Limit load", 6.0)
 
         air = atmosphere.at(altitude)
         aspect_ratio = span ** 2 / area
@@ -68,7 +69,8 @@ def run(inputs):
 
         cl_max = aero.cl_max_3d(cl_max_2d, sweep)
         lift_slope = aero.lift_curve_slope_3d(aspect_ratio, sweep_qc_deg=sweep)
-        oswald = aero.oswald_efficiency(aspect_ratio, sweep)
+        oswald = aero.oswald_efficiency(
+            aspect_ratio, aero.leading_edge_sweep(sweep, aspect_ratio))
         k = aero.induced_drag_factor(aspect_ratio, oswald)
 
         v_stall = aero.stall_speed(mass, area, cl_max, altitude)

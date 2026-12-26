@@ -29,7 +29,7 @@ TOOL_METADATA = {
          "default": "1.2"},
         {"key": "cl_ground", "label": "Ground Roll CL", "type": "number",
          "default": "0.5",
-         "help": "Lift coefficient at the ground attitude, before rotation."},
+         "help": "Lift coefficient at the ground attitude, before rotation.", "min": 0},
         {"key": "cd0", "label": "Parasite Drag (CD0)", "type": "number",
          "default": "0.045", "help": "Include the undercarriage."},
         {"key": "aspect_ratio", "label": "Aspect Ratio", "type": "number",
@@ -48,7 +48,7 @@ TOOL_METADATA = {
          "default": "Ground roll"},
         {"key": "hand_launch_speed", "label": "Hand Launch Speed", "unit": "m/s",
          "type": "number", "default": "8",
-         "help": "Realistically 7-10 m/s for an adult with a light model."},
+         "help": "Realistically 7-10 m/s for an adult with a light model.", "min": 0},
     ],
 }
 
@@ -92,36 +92,35 @@ def run(inputs):
         v_approach = 1.3 * v_stall
         v_touchdown = 1.1 * v_stall
 
-        def ground_acceleration(v):
+        def available_thrust(v, v_reference):
+            """Thrust falls off with speed as the propeller unloads."""
+            return thrust * max(0.3, 1.0 - 0.35 * v / max(v_reference, 1e-6))
+
+        def ground_acceleration(v, density, v_reference):
             """Net acceleration during the roll at speed v."""
-            q = 0.5 * rho * v ** 2
+            q = 0.5 * density * v ** 2
             lift = q * wing_area * cl_ground
             drag = q * wing_area * (cd0 + k * cl_ground ** 2)
             normal = max(0.0, weight - lift)
             friction = surface["roll"] * normal
-            # Thrust falls off with speed as the propeller unloads.
-            available = thrust * max(0.3, 1.0 - 0.35 * (v / max(v_liftoff, 1e-6)))
-            return (available - drag - friction) / mass
+            return (available_thrust(v, v_reference) - drag - friction) / mass
 
-        # Integrate the ground roll numerically, in airspeed.
-        v_start = headwind
-        v = v_start
-        distance = 0.0
-        time = 0.0
-        step = 0.01
-        stalled = False
-        while v < v_liftoff:
-            acceleration = ground_acceleration(v)
-            if acceleration <= 0.05:
-                stalled = True
-                break
-            ground_speed = max(v - headwind, 0.0)
-            distance += ground_speed * step
-            v += acceleration * step
-            time += step
-            if time > 120:
-                stalled = True
-                break
+        def ground_roll(density, wind):
+            """Integrate the roll in airspeed: (distance, time), None if stuck."""
+            v_target = v_liftoff * math.sqrt(rho / density)
+            v, distance, time, step = wind, 0.0, 0.0, 0.01
+            while v < v_target:
+                acceleration = ground_acceleration(v, density, v_target)
+                if acceleration <= 0.05 or time > 120:
+                    return None
+                distance += max(v - wind, 0.0) * step
+                v += acceleration * step
+                time += step
+            return distance, time
+
+        roll = ground_roll(rho, headwind)
+        stalled = roll is None
+        distance, time = roll or (0.0, 0.0)
 
         r = report.Report("Takeoff & Landing")
         r.section("Conditions")
@@ -202,15 +201,17 @@ def run(inputs):
                 r.value("Ground roll", distance, "m", 1)
                 r.value("  in feet", distance / 0.3048, "ft", 1)
                 r.value("Time to liftoff", time, "s", 2)
-                r.value("Average acceleration", v_liftoff / time if time else 0,
+                r.value("Average acceleration",
+                        (v_liftoff - headwind) / time if time else 0,
                         "m/s^2", 2)
 
                 # Climb over the obstacle at best angle.
                 q = 0.5 * rho * v_liftoff ** 2
                 cl = weight / (q * wing_area)
                 drag = q * wing_area * aero.drag_polar(cl, cd0, k)
+                climb_thrust = available_thrust(v_liftoff, v_liftoff)
                 climb_angle = math.asin(max(-1.0, min(1.0,
-                                                      (thrust - drag) / weight)))
+                                                      (climb_thrust - drag) / weight)))
                 if climb_angle > 0.01:
                     air_distance = OBSTACLE_HEIGHT / math.tan(climb_angle)
                     r.blank()
@@ -223,10 +224,10 @@ def run(inputs):
                     r.warn("Cannot climb after liftoff: drag exceeds thrust at "
                            "liftoff speed.")
 
-                if headwind > 0:
-                    still_air = distance * (1 + headwind / v_liftoff) ** 2
+                still_air = ground_roll(rho, 0.0) if headwind else None
+                if still_air:
                     r.blank()
-                    r.value("Ground roll in still air", still_air, "m", 1,
+                    r.value("Ground roll in still air", still_air[0], "m", 1,
                             note="for comparison")
 
         r.section("Landing")
@@ -253,11 +254,11 @@ def run(inputs):
         r.section("Notes")
         r.bullet("Distances scale with the square of the density ratio: a hot "
                  "day at elevation lengthens the roll noticeably.")
-        if altitude > 500:
-            sea_level = distance * (atmosphere.RHO_0 / rho) if not stalled else 0
+        if altitude > 500 and not stalled and method == "Ground roll":
+            sea_level = ground_roll(atmosphere.RHO_0, headwind)
             if sea_level:
-                r.bullet(f"At sea level this roll would be about "
-                         f"{sea_level:.0f} m, against {distance:.0f} m here.")
+                r.bullet(f"With the same thrust at sea level this roll would be about "
+                         f"{sea_level[0]:.0f} m, against {distance:.0f} m here.")
         r.bullet("Headwind shortens both takeoff and landing roughly in "
                  "proportion to the square of the groundspeed reduction.")
 

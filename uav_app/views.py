@@ -3,9 +3,10 @@ from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (QCheckBox, QDockWidget, QFrame, QGroupBox, QHBoxLayout,
                              QLabel, QLineEdit, QListWidget, QMainWindow, QPushButton,
                              QScrollArea, QSizePolicy, QSplitter, QStackedWidget,
-                             QStatusBar, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+                             QStatusBar, QTabWidget, QVBoxLayout, QWidget)
 
 from .models import STAGE_NAMES
+from .widgets import ImageLabel
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.gif *.bmp *.webp)"
@@ -20,6 +21,20 @@ def set_role(widget, role: str):
 def accent(button: QPushButton) -> QPushButton:
     button.setProperty("accent", True)
     return button
+
+
+def clear_layout(layout):
+    """Remove and delete every item in a layout, recursively."""
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        elif item.layout() is not None:
+            clear_layout(item.layout())
+            item.layout().deleteLater()
 
 
 class ImageDropListWidget(QListWidget):
@@ -70,6 +85,7 @@ class MainWindow(QMainWindow):
 
         self.project_ui_ready = False
         self.stage_views = {}
+        self.tools_dock = None
 
         self.central_widget = QWidget()
         self.setCentralWidget(self.central_widget)
@@ -84,8 +100,23 @@ class MainWindow(QMainWindow):
             super().closeEvent(event)
 
     # ------------------------------------------------------------ start page
-    def init_start_page(self):
+    def _clear_window(self):
+        """Take down whichever page is showing, so another can be built."""
+        self.project_ui_ready = False
+        self.stage_views = {}
+        if self.tools_dock is not None:
+            self.removeDockWidget(self.tools_dock)
+            self.tools_dock.deleteLater()
+            self.tools_dock = None
         self.clear_layout(self.main_layout)
+
+    def init_start_page(self):
+        self._clear_window()
+        self.setWindowTitle("UAV Design Organizer")
+        self.setWindowModified(False)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self._build_menus(project_open=False)
+        self.setStatusBar(None)
 
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -97,8 +128,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
 
         subtitle = set_role(
-            QLabel("Stage-gated design records for fixed-wing, multirotor, helicopter, lift-plus-cruise and rocket vehicles."),
+            QLabel("Design records, calculators and optimization for fixed-wing, multirotor, "
+                   "helicopter, lift-plus-cruise, rocket and supersonic jet vehicles."),
             "subtle")
+        subtitle.setWordWrap(True)
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(subtitle)
         layout.addSpacing(28)
@@ -116,10 +149,12 @@ class MainWindow(QMainWindow):
         layout.addSpacing(30)
 
         recent_box = QGroupBox("Recent Projects")
-        recent_box.setMaximumWidth(640)
+        recent_box.setMinimumWidth(640)
+        recent_box.setMaximumWidth(760)
         recent_layout = QVBoxLayout(recent_box)
         self.recent_list = QListWidget()
-        self.recent_list.setMaximumHeight(190)
+        self.recent_list.setMinimumHeight(230)
+        self.recent_list.setToolTip("Double-click a project, or press Enter, to open it")
         recent_layout.addWidget(self.recent_list)
         self.recent_empty_label = set_role(
             QLabel("No recent projects yet — create or open one to get started."), "subtle")
@@ -138,8 +173,7 @@ class MainWindow(QMainWindow):
         """entries: list of (display_name, json_path)."""
         self.recent_list.clear()
         for name, path in entries:
-            item_text = f"{name}"
-            self.recent_list.addItem(item_text)
+            self.recent_list.addItem(f"{name}\n{path}")
             item = self.recent_list.item(self.recent_list.count() - 1)
             item.setToolTip(path)
             item.setData(Qt.ItemDataRole.UserRole, path)
@@ -149,17 +183,20 @@ class MainWindow(QMainWindow):
 
     # ----------------------------------------------------------- project page
     def init_project_ui(self):
-        self.clear_layout(self.main_layout)
+        self._clear_window()
         self.main_layout.setContentsMargins(10, 10, 10, 6)
 
-        self._build_menus()
+        self._build_menus(project_open=True)
 
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.progress_label = set_role(QLabel(""), "subtle")
+        self.saved_label = set_role(QLabel(""), "subtle")
+        self.status_bar.addPermanentWidget(self.saved_label)
         self.status_bar.addPermanentWidget(self.progress_label)
 
-        main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter = main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        main_splitter.setChildrenCollapsible(False)
         self.main_layout.addWidget(main_splitter)
 
         main_splitter.addWidget(self._build_sidebar())
@@ -187,37 +224,47 @@ class MainWindow(QMainWindow):
                                         | Qt.DockWidgetArea.RightDockWidgetArea)
         self.tool_view = self.create_tools_view()
         self.tools_dock.setWidget(self.tool_view["widget"])
-        self.tools_dock.setMinimumWidth(360)
+        self.tools_dock.setObjectName("toolsDock")  # needed to restore its position
+        self.tools_dock.setMinimumWidth(380)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.tools_dock)
         self.view_menu.addAction(self.tools_dock.toggleViewAction())
 
         self.project_ui_ready = True
 
+    def show_saved_state(self, dirty: bool):
+        self.setWindowModified(dirty)
+        self.saved_label.setText("● Unsaved changes" if dirty else "All changes saved")
+
     def _on_sidebar_changed(self, row):
         if 0 <= row < self.central_stack.count():
             self.central_stack.setCurrentIndex(row)
 
-    def _build_menus(self):
+    def _build_menus(self, project_open: bool):
         # Rebuilt from scratch so re-entering a project cannot duplicate menus.
-        self.menuBar().clear()
+        # The old menus own their actions; a leftover action would make its
+        # shortcut ambiguous and Qt would then run neither.
         menubar = self.menuBar()
+        for action in menubar.actions():
+            if action.menu() is not None:
+                action.menu().deleteLater()
+        menubar.clear()
 
         self.file_menu = menubar.addMenu("&File")
-        self.save_action = self._action(self.file_menu, "Save Project", "Ctrl+S")
-        self.file_menu.addSeparator()
-        self.export_action = self._action(self.file_menu, "Export Parameter Configuration…")
-        self.import_action = self._action(self.file_menu, "Import Parameter Configuration…")
-        self.file_menu.addSeparator()
-        self.import_tool_action = self._action(self.file_menu, "Import Tool Script…", "Ctrl+T")
-        self.file_menu.addSeparator()
-        self.generate_action = self._action(self.file_menu, "Export to Overleaf (ZIP)…", "Ctrl+E")
+        self.new_action = self._action(self.file_menu, "New Project…", "Ctrl+N")
+        self.open_action = self._action(self.file_menu, "Open Project…", "Ctrl+O")
+        self.recent_menu = self.file_menu.addMenu("Open Recent")
+        if project_open:
+            self.close_project_action = self._action(self.file_menu, "Close Project", "Ctrl+W")
+            self.file_menu.addSeparator()
+            self._build_project_actions()
         self.file_menu.addSeparator()
         self.quit_action = self._action(self.file_menu, "Quit", "Ctrl+Q")
 
         self.view_menu = menubar.addMenu("&View")
-        self.command_palette_action = self._action(
-            self.view_menu, "Command Palette", "Ctrl+Shift+P")
-        self.view_menu.addSeparator()
+        if project_open:
+            self.command_palette_action = self._action(
+                self.view_menu, "Command Palette", "Ctrl+Shift+P")
+            self.view_menu.addSeparator()
         self.theme_action = self._action(self.view_menu, "Toggle Light/Dark Theme", "Ctrl+Shift+T")
         self.view_menu.addSeparator()
 
@@ -225,8 +272,19 @@ class MainWindow(QMainWindow):
         self.shortcuts_action = self._action(self.help_menu, "Keyboard Shortcuts", "F1")
         self.about_action = self._action(self.help_menu, "About")
 
+    def _build_project_actions(self):
+        self.save_action = self._action(self.file_menu, "Save Project", "Ctrl+S")
+        self.file_menu.addSeparator()
+        self.export_action = self._action(self.file_menu, "Export Parameter Configuration…")
+        self.import_action = self._action(self.file_menu, "Import Parameter Configuration…")
+        self.file_menu.addSeparator()
+        self.library_action = self._action(self.file_menu, "Add Tools from Library…", "Ctrl+L")
+        self.import_tool_action = self._action(self.file_menu, "Import Tool Script…", "Ctrl+T")
+        self.file_menu.addSeparator()
+        self.generate_action = self._action(self.file_menu, "Export to Overleaf (ZIP)…", "Ctrl+E")
+
     def _action(self, menu, text, shortcut=None) -> QAction:
-        action = QAction(text, self)
+        action = QAction(text, menu)
         if shortcut:
             action.setShortcut(QKeySequence(shortcut))
             action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
@@ -258,7 +316,6 @@ class MainWindow(QMainWindow):
 
         self.proj_img_label = QLabel()
         self.proj_img_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.proj_img_label.setMinimumHeight(10)
         sidebar_layout.addWidget(self.proj_img_label)
         sidebar_layout.addStretch()
         return sidebar_widget
@@ -322,14 +379,16 @@ class MainWindow(QMainWindow):
 
         configure_btn = QPushButton("Configure Parameters…")
         param_group_layout.addWidget(configure_btn)
-        top_layout.addWidget(param_group, 2)
+        top_layout.addWidget(param_group, 5)
 
         img_group = QGroupBox("Images")
         img_layout = QVBoxLayout(img_group)
         img_list = ImageDropListWidget()
         img_list.setToolTip("Drag image files here to attach them to this stage")
         img_layout.addWidget(img_list)
-        img_layout.addWidget(set_role(QLabel("Drag & drop images anywhere in this list"), "subtle"))
+        img_hint = set_role(QLabel("Drop image files here, or use Add…"), "subtle")
+        img_hint.setWordWrap(True)
+        img_layout.addWidget(img_hint)
 
         img_btn_layout = QHBoxLayout()
         upload_btn = QPushButton("Add…")
@@ -337,15 +396,18 @@ class MainWindow(QMainWindow):
         img_btn_layout.addWidget(upload_btn)
         img_btn_layout.addWidget(view_btn)
         img_layout.addLayout(img_btn_layout)
-        top_layout.addWidget(img_group, 1)
+        top_layout.addWidget(img_group, 2)
 
         v_splitter.addWidget(top_widget)
 
         notes_group = QGroupBox("Notes")
         notes_layout = QVBoxLayout(notes_group)
         notes_tabs = QTabWidget()
-        notes_tabs.setMovable(True)
         notes_layout.addWidget(notes_tabs)
+        notes_empty = set_role(QLabel("No notes yet. Use Add Note to start one."), "dropzone")
+        notes_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        notes_empty.hide()
+        notes_layout.addWidget(notes_empty, 1)
 
         notes_btn_layout = QHBoxLayout()
         add_note_btn = QPushButton("Add Note")
@@ -361,8 +423,10 @@ class MainWindow(QMainWindow):
         notes_layout.addLayout(notes_btn_layout)
 
         v_splitter.addWidget(notes_group)
-        v_splitter.setStretchFactor(0, 1)
+        v_splitter.setStretchFactor(0, 3)
         v_splitter.setStretchFactor(1, 2)
+        v_splitter.setSizes([430, 290])
+        v_splitter.setChildrenCollapsible(False)
 
         footer_layout = QHBoxLayout()
         review_cb = QCheckBox(f"Conducted {stage_name} design review")
@@ -378,6 +442,8 @@ class MainWindow(QMainWindow):
             "param_filter": param_filter,
             "configure_btn": configure_btn,
             "status_label": status_label,
+            "splitter": v_splitter,
+            "notes_empty": notes_empty,
             "notes_tabs": notes_tabs,
             "add_note_btn": add_note_btn,
             "rename_note_btn": rename_note_btn,
@@ -448,17 +514,15 @@ class MainWindow(QMainWindow):
 
         preview_group = QGroupBox("Preview")
         preview_layout = QVBoxLayout(preview_group)
-        doc_proj_img_label = QLabel()
-        doc_proj_img_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        doc_proj_img_label = ImageLabel("No project image set")
         doc_proj_img_label.setMinimumHeight(240)
         set_role(doc_proj_img_label, "dropzone")
-        doc_proj_img_label.setText("No project image set")
-        preview_layout.addWidget(doc_proj_img_label)
+        preview_layout.addWidget(doc_proj_img_label, 1)
 
         doc_summary_stats = set_role(QLabel(""), "subtle")
         doc_summary_stats.setWordWrap(True)
         doc_summary_stats.setAlignment(Qt.AlignmentFlag.AlignTop)
-        doc_summary_stats.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        doc_summary_stats.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         preview_layout.addWidget(doc_summary_stats)
         columns.addWidget(preview_group, 1)
 
@@ -479,19 +543,21 @@ class MainWindow(QMainWindow):
         widget = QWidget()
         layout = QVBoxLayout(widget)
 
-        layout.addWidget(set_role(QLabel("Available Tools"), "heading"))
-
         tool_filter = QLineEdit()
         tool_filter.setPlaceholderText("Search tools…")
         tool_filter.setClearButtonEnabled(True)
         layout.addWidget(tool_filter)
 
         tools_list = QListWidget()
-        tools_list.setMaximumHeight(170)
+        tools_list.setMaximumHeight(210)
         layout.addWidget(tools_list)
 
         btn_row = QHBoxLayout()
+        library_btn = accent(QPushButton("Add from Library…"))
+        library_btn.setToolTip("Browse the calculators included with the app")
+        btn_row.addWidget(library_btn)
         import_tool_btn = QPushButton("Import…")
+        import_tool_btn.setToolTip("Import your own Python tool script")
         remove_tool_btn = QPushButton("Remove")
         remove_tool_btn.setProperty("danger", True)
         btn_row.addWidget(import_tool_btn)
@@ -508,32 +574,18 @@ class MainWindow(QMainWindow):
         tool_layout = QVBoxLayout(tool_content)
         tool_area.setWidget(tool_content)
 
-        placeholder = set_role(QLabel(
-            "Select a tool above, or import one with File ▸ Import Tool Script."), "subtle")
-        placeholder.setWordWrap(True)
-        tool_layout.addWidget(placeholder)
-        tool_layout.addStretch()
         layout.addWidget(tool_area, 1)
 
         return {
             "widget": widget,
             "tools_list": tools_list,
             "tool_filter": tool_filter,
+            "library_btn": library_btn,
             "import_tool_btn": import_tool_btn,
             "remove_tool_btn": remove_tool_btn,
             "tool_layout": tool_layout,
+            "tool_area": tool_area,
         }
 
     # ----------------------------------------------------------------- helper
-    @staticmethod
-    def clear_layout(layout):
-        """Remove and delete every item in a layout, recursively."""
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-            elif item.layout() is not None:
-                MainWindow.clear_layout(item.layout())
-                item.layout().deleteLater()
+    clear_layout = staticmethod(clear_layout)

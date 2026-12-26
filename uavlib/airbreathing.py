@@ -223,18 +223,21 @@ class Turbojet:
             tt9_t0 = tau_lambda_ab * CP_C / CP_T
             pi_ab = self.pi_ab
         pt9_p0 = pi_r * pi_d * pi_c * self.pi_b * self._pi_t * pi_ab * self.pi_n
+        if pt9_p0 <= 1.0:
+            raise ValueError("Nozzle total pressure is below ambient; the engine "
+                             "produces no thrust at this condition.")
         critical = ((GAMMA_T + 1) / 2) ** (GAMMA_T / (GAMMA_T - 1))
         if self.nozzle == "convergent" and pt9_p0 > critical:
             pt9_p9 = critical
         else:
-            pt9_p9 = max(pt9_p0, 1.0)
+            pt9_p9 = pt9_p0
         p0_p9 = pt9_p9 / pt9_p0
         m9 = math.sqrt(2 / (GAMMA_T - 1) * (pt9_p9 ** ((GAMMA_T - 1) / GAMMA_T) - 1))
         t9_t0 = tt9_t0 / pt9_p9 ** ((GAMMA_T - 1) / GAMMA_T)
         v9_a0 = m9 * math.sqrt(GAMMA_T * R_T * t9_t0 / (GAMMA_C * R_C))
         total_f = f + f_ab
         specific = a0 * ((1 + total_f) * v9_a0 - mach
-                         + (1 + total_f) * R_T * t9_t0 / (R_C * v9_a0 if v9_a0 > 0 else 1e-9)
+                         + (1 + total_f) * R_T * t9_t0 / (R_C * v9_a0)
                          * (1 - p0_p9) / GAMMA_C)
         thrust = mass_flow * specific
         fuel = mass_flow * total_f

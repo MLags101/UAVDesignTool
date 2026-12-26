@@ -12,7 +12,7 @@ is reachable when the motor quits.
 
 import math
 
-from uavlib import aero, atmosphere, plotting, report, units
+from uavlib import aero, plotting, report, units
 from uavlib.atmosphere import G
 
 TOOL_METADATA = {
@@ -35,7 +35,7 @@ TOOL_METADATA = {
         {"key": "cl_max", "label": "Max Lift Coefficient", "type": "number",
          "default": "1.2"},
         {"key": "altitude", "label": "Starting Altitude", "unit": "m",
-         "type": "number", "default": "100"},
+         "type": "number", "default": "100", "min": 0},
         {"key": "headwind", "label": "Headwind", "unit": "m/s", "type": "number",
          "default": "0", "help": "Negative for a tailwind."},
         {"key": "sink_air", "label": "Air Mass Sink Rate", "unit": "m/s",
@@ -45,7 +45,7 @@ TOOL_METADATA = {
         {"key": "ballast", "label": "Added Ballast", "unit": "kg",
          "type": "number", "default": "0",
          "help": "Ballast raises the speeds but leaves the glide ratio "
-                 "unchanged, which is why gliders carry it in wind."},
+                 "unchanged, which is why gliders carry it in wind.", "min": 0},
     ],
 }
 
@@ -95,6 +95,13 @@ def run(inputs):
         r.dual("Speed", v_best_glide, "m/s", "mph", 2)
         r.value("Sink rate", sink_best_glide, "m/s", 3)
         r.value("Glide angle", math.degrees(math.atan(1.0 / best_ld)), "deg", 2)
+        if v_best_glide < v_stall:
+            v_practical = 1.1 * v_stall
+            cl_practical = aero.cl_required(total_mass, wing_area, v_practical)
+            r.warn(f"The best-glide speed is below the stall ({v_stall:.1f} m/s), so "
+                   f"this glide ratio cannot be reached. At 1.1 Vs "
+                   f"({v_practical:.1f} m/s) expect "
+                   f"{cl_practical / aero.drag_polar(cl_practical, cd0, k):.1f}:1.")
 
         r.section("Minimum Sink (maximum time)")
         r.value("L/D", ld_min_sink, ":1", 2)
@@ -122,13 +129,16 @@ def run(inputs):
                 r.bullet("The air is rising faster than the model sinks: it "
                          "will climb rather than descend.")
             else:
-                ground_speed = v_best_glide - headwind
+                ground_speed = max(0.0, v_best_glide - headwind)
                 effective_ld = ground_speed / effective_sink
                 r.blank()
                 r.dual("Headwind", headwind, "m/s", "mph", 2)
                 r.value("Air mass sink", sink_air, "m/s", 2)
                 r.value("Effective glide ratio", effective_ld, ":1", 2)
                 r.value("Range over the ground", altitude * effective_ld, "m", 0)
+                if ground_speed <= 0:
+                    r.warn("The headwind is at least the best-glide speed: at that "
+                           "speed the model makes no progress over the ground.")
                 if effective_ld < best_ld:
                     r.value("Range lost", still_range - altitude * effective_ld,
                             "m", 0)

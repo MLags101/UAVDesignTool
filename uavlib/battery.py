@@ -1,7 +1,5 @@
 """Battery pack modelling for electric UAVs."""
 
-import math
-
 # Nominal, fully charged and safe-minimum cell voltages by chemistry.
 CHEMISTRY = {
     "LiPo":     {"nominal": 3.7,  "full": 4.20, "empty": 3.50, "wh_per_kg": 180.0},
@@ -19,8 +17,17 @@ IR_MOHM_AH = {"LiPo": 20.0, "Li-ion": 100.0, "LiHV": 20.0,
               "LiFePO4": 30.0, "NiMH": 15.0}
 
 
+def chemistry_spec(chemistry: str) -> dict:
+    """Cell data for a chemistry name; blank means LiPo, unknown is an error."""
+    name = chemistry or "LiPo"
+    if name not in CHEMISTRY:
+        raise ValueError(f"Unknown battery chemistry '{name}'. "
+                         f"Choose from: {', '.join(CHEMISTRY)}.")
+    return CHEMISTRY[name]
+
+
 def nominal_voltage(cells: int, chemistry: str = "LiPo") -> float:
-    return cells * CHEMISTRY.get(chemistry, CHEMISTRY["LiPo"])["nominal"]
+    return cells * chemistry_spec(chemistry)["nominal"]
 
 
 def pack_energy(voltage: float, capacity_ah: float) -> float:
@@ -67,14 +74,15 @@ def voltage_under_load(cells: int, capacity_ah: float, current_a: float,
     Sag matters twice over: it reduces available power, and it is what actually
     triggers a low-voltage cutoff mid-throttle-burst.
     """
-    spec = CHEMISTRY.get(chemistry, CHEMISTRY["LiPo"])
+    spec = chemistry_spec(chemistry)
     soc = max(0.0, min(state_of_charge, 1.0))
     open_circuit_per_cell = spec["empty"] + (spec["full"] - spec["empty"]) * soc
 
     resistance = internal_resistance(cells, capacity_ah, chemistry, parallel)
     sag = current_a * resistance
     open_circuit = open_circuit_per_cell * cells
-    loaded = open_circuit - sag
+    # A demand beyond the pack's short-circuit current collapses it to zero.
+    loaded = max(0.0, open_circuit - sag)
 
     return {
         "open_circuit": open_circuit,
@@ -90,8 +98,29 @@ def voltage_under_load(cells: int, capacity_ah: float, current_a: float,
 def mass_estimate(voltage: float, capacity_ah: float,
                   chemistry: str = "LiPo") -> float:
     """Approximate pack mass from its energy content, kg."""
-    spec = CHEMISTRY.get(chemistry, CHEMISTRY["LiPo"])
+    spec = chemistry_spec(chemistry)
     return pack_energy(voltage, capacity_ah) / spec["wh_per_kg"]
+
+
+def check_pack_mass(voltage: float, capacity_ah: float, chemistry: str,
+                    total_mass: float) -> str:
+    """Refuse a pack heavier than the aircraft; return a caution for a large one.
+
+    Endurance tools take the all-up mass as given, so without this check a huge
+    capacity simply buys unlimited flight time.
+    """
+    pack = mass_estimate(voltage, capacity_ah, chemistry)
+    if pack >= total_mass:
+        raise ValueError(
+            f"A {voltage:.1f} V, {capacity_ah:g} Ah {chemistry or 'LiPo'} pack weighs about "
+            f"{pack:.2f} kg, which is not less than the aircraft's total mass of "
+            f"{total_mass:.2f} kg. Check the capacity (use 'mAh' if that is what "
+            "was meant) and the total mass.")
+    if pack > 0.6 * total_mass:
+        return (f"The pack alone would weigh about {pack:.2f} kg, "
+                f"{100 * pack / total_mass:.0f}% of the total mass. Check that the "
+                "total mass really includes it.")
+    return ""
 
 
 def specific_energy(voltage: float, capacity_ah: float, mass_kg: float) -> float:

@@ -13,8 +13,6 @@ Arm length for a radial frame follows from the polygon geometry:
 where n is the number of ARMS, not the number of motors.
 """
 
-import math
-
 from uavlib import geometry, plotting, propulsion, report, units
 
 TOOL_METADATA = {
@@ -37,11 +35,11 @@ TOOL_METADATA = {
         {"key": "arm_length", "label": "Arm Length Override", "unit": "m",
          "type": "number",
          "help": "Optional. Give an existing arm length to check its clearance "
-                 "instead of sizing a new one."},
+                 "instead of sizing a new one.", "min": 0},
         {"key": "mass", "label": "All-Up Mass", "unit": "kg", "type": "number",
-         "help": "Optional. Adds thrust and disk loading figures."},
+         "help": "Optional. Adds thrust and disk loading figures.", "min": 0},
         {"key": "thrust_per_motor", "label": "Motor Max Thrust", "unit": "N",
-         "type": "number", "help": "Optional. Accepts 'gf', e.g. '900 gf'."},
+         "type": "number", "help": "Optional. Accepts 'gf', e.g. '900 gf'.", "min": 0},
     ],
 }
 
@@ -51,7 +49,7 @@ def run(inputs):
         layout_name = inputs.get("layout") or "Quadcopter X"
         frame_spec = geometry.layout(layout_name)
         diameter = units.positive(inputs, "rotor_diameter", "m", "Rotor diameter")
-        spacing = units.optional(inputs, "spacing_factor", "", 1.2) or 1.2
+        spacing = units.positive(inputs, "spacing_factor", "", "Spacing factor", 1.2)
         override = units.optional(inputs, "arm_length", "m", 0.0)
         mass = units.optional(inputs, "mass", "kg", 0.0)
         thrust_each = units.optional(inputs, "thrust_per_motor", "N", 0.0)
@@ -63,17 +61,15 @@ def run(inputs):
         is_h_frame = layout_name == "H-frame Quad"
         if override > 0:
             arm = override
-        elif is_h_frame:
-            # The H layout is rectangular; size it so the diagonal neighbours
-            # clear, then report the box dimensions.
-            arm = geometry.arm_length_for_clearance(diameter, 4, spacing)
         else:
-            arm = geometry.arm_length_for_clearance(diameter, frame_spec.arms,
-                                                    spacing)
+            # Works from the real motor positions, so the H-frame is sized on
+            # its close lateral pair rather than as if it were square.
+            arm = geometry.layout_arm_length(layout_name, diameter, spacing)
 
         frame = geometry.layout(layout_name, arm)
-        clearance = geometry.tip_clearance(arm, frame.arms, diameter)
-        centre_spacing = 2.0 * arm * math.sin(math.pi / frame.arms)
+        centre_spacing = geometry.closest_spacing(frame)
+        clearance = centre_spacing - diameter
+        actual_spacing = centre_spacing / diameter
 
         r = report.Report("Frame Layout")
         r.section("Configuration")
@@ -89,9 +85,9 @@ def run(inputs):
 
         r.section("Geometry")
         r.dual("Rotor diameter", diameter, "m", "in", 4)
-        r.value("Spacing factor", spacing, "", 2)
+        r.value("Spacing factor", actual_spacing, "", 2)
         r.dual("Arm length (hub to motor)", arm, "m", "in", 4)
-        r.dual("Motor centre spacing", centre_spacing, "m", "in", 4)
+        r.dual("Closest motor spacing", centre_spacing, "m", "in", 4)
         r.dual("Motor-to-motor diagonal", arm * 2.0, "m", "in", 4)
         r.dual("Rotor tip clearance", clearance, "m", "in", 4)
         r.value("Frame class", geometry.frame_size_class(arm))
@@ -105,10 +101,10 @@ def run(inputs):
                    "flex under load can cause a strike.")
 
         r.section("Efficiency")
-        if spacing < 1.1:
+        if actual_spacing < 1.1:
             r.bullet("Compact spacing. Rotors interfere strongly: expect more "
                      "noise, more vibration and reduced thrust.")
-        elif spacing <= 1.3:
+        elif actual_spacing <= 1.3:
             r.bullet("Balanced spacing. The standard choice for utility and "
                      "camera airframes.")
         else:
@@ -160,7 +156,7 @@ def run(inputs):
             r.value("Hover thrust per rotor", weight / effective, "N", 3)
             r.value("  in grams", weight / effective / G * 1000, "g", 0)
             r.value("Disk loading", propulsion.disk_loading(
-                weight, diameter, frame.motors), "N/m^2", 2)
+                weight, diameter, geometry.disk_count(frame)), "N/m^2", 2)
             outputs["Hover Thrust per Motor"] = {"value": weight / effective,
                                                  "unit": "N"}
 
@@ -170,8 +166,12 @@ def run(inputs):
                 r.value("Max thrust per motor", thrust_each, "N", 3)
                 r.value("Total available thrust", total, "N", 2)
                 r.value("Thrust-to-weight ratio", ratio, ":1", 2)
-                r.value("Hover throttle", 100.0 / ratio, "%", 1)
-                if ratio < 1.5:
+                if ratio >= 1:
+                    r.value("Hover throttle", 100.0 * propulsion.hover_throttle(ratio),
+                            "%", 1, note="thrust goes as throttle squared")
+                if ratio < 1.0:
+                    r.warn("Thrust is less than weight: this aircraft cannot hover.")
+                elif ratio < 1.5:
                     r.warn("Thrust-to-weight below 1.5 leaves no authority for "
                            "manoeuvre or wind. 2:1 is the practical minimum.")
                 elif ratio < 2.0:

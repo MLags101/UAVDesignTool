@@ -7,7 +7,7 @@ from the Sears-Haack body scaled by E_WD. Also reports drag-divergence Mach
 and maximum L/D at each Mach.
 """
 
-from uavlib import jet_inputs, plotting, report, supersonic, units
+from uavlib import jet_inputs, plotting, report, units
 
 TOOL_METADATA = {
     "name": "Mach Drag Build-up",

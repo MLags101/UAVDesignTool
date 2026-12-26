@@ -280,6 +280,18 @@ def electrical_power(shaft_power: float, motor: float = 0.80,
     return shaft_power / chain
 
 
+def hover_throttle(thrust_to_weight: float) -> float:
+    """Throttle fraction at which thrust equals weight.
+
+    RPM follows throttle and static thrust follows RPM squared, so half the
+    maximum thrust needs about 71% throttle, not 50%. Flight controllers that
+    linearise thrust report a lower stick position for the same motor speed.
+    """
+    if thrust_to_weight <= 0:
+        raise ValueError("Thrust-to-weight ratio must be greater than zero.")
+    return math.sqrt(1.0 / thrust_to_weight)
+
+
 def figure_of_merit_note(fm: float) -> str:
     if fm < 0.45:
         return "Poor. Check that the prop suits the disk loading and RPM."

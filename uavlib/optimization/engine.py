@@ -138,7 +138,13 @@ def _evaluate(study, design=None, sized=None):
                 if "payload" in adjusted:
                     adjusted["payload"] += scenario.payload_delta
                 for segment in alternate.mission.segments:
-                    segment.altitude += scenario.altitude_offset
+                    # A jet cruise at altitude 0 means "hold the current altitude",
+                    # which already moves with the offset.
+                    holds = (study.vehicle.family == "supersonic" and segment.kind == "cruise"
+                             and segment.altitude == 0
+                             and segment is not alternate.mission.segments[0])
+                    if not holds:
+                        segment.altitude += scenario.altitude_offset
                     if segment.end_altitude is not None:
                         segment.end_altitude += scenario.altitude_offset
                     segment.speed *= scenario.speed_factor

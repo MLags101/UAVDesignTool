@@ -19,15 +19,17 @@ TOOL_METADATA = {
         "checked against exact shock-expansion theory."
     ),
     "inputs": [
-        {"key": "mach", "label": "Mach Number", "type": "number", "default": "1.6"},
+        {"key": "mach", "label": "Mach Number", "type": "number", "default": "1.6",
+         "min": 0, "max": 10},
         {"key": "alpha", "label": "Angle of Attack", "unit": "deg", "type": "number",
-         "default": "3"},
+         "default": "3", "min": -30, "max": 30},
         {"key": "thickness_ratio", "label": "Thickness Ratio (t/c)", "type": "number",
-         "default": "0.04"},
+         "default": "0.04", "min": 0.001, "max": 0.3},
         {"key": "section", "label": "Section", "type": "choice",
          "choices": ["Biconvex", "Diamond"], "default": "Biconvex"},
         {"key": "cf", "label": "Skin Friction Coefficient (both sides)", "type": "number",
-         "default": "0.005", "help": "Adds viscous drag to the inviscid result for L/D."},
+         "default": "0.005", "help": "Adds viscous drag to the inviscid result for L/D.",
+         "min": 0, "max": 0.1},
     ],
 }
 

@@ -1,12 +1,13 @@
 """Unit parsing and formatting.
 
-Tool inputs arrive as free text. ``parse`` accepts a bare number, which keeps
-its SI meaning, or a number with a unit suffix::
+Tool inputs arrive as free text. ``parse`` accepts a bare number, read in the
+target unit, or a number with a unit suffix, converted to the SI base unit::
 
     parse("10 in", "m")     -> 0.254
     parse("0.254", "m")     -> 0.254
     parse("3.3 lb", "kg")   -> 1.4969
-    parse("10x4.7", "m")    -> 0.254   (prop size, diameter taken)
+    parse("10x4.7", "m")    -> 0.254   (prop size in inches, diameter taken)
+    parse("1,250", "m")     -> 1250.0
 
 This keeps every existing project working while letting RC spec sheets be typed
 in as printed.
@@ -61,7 +62,9 @@ _FACTORS = {
     "energy": {"j": 1.0, "wh": 3600.0, "kwh": 3.6e6},
     "current": {"a": 1.0, "ma": .001},
     "voltage": {"v": 1.0, "mv": .001},
-    "pressure": {"pa": 1.0, "kpa": 1000., "mpa": 1e6, "psi": 6894.757293},
+    "pressure": {"pa": 1.0, "hpa": 100., "mbar": 100., "kpa": 1000., "bar": 1e5,
+                 "mpa": 1e6, "gpa": 1e9, "atm": 101325., "psi": 6894.757293,
+                 "inhg": 3386.389},
     "acceleration": {"m/s^2": 1.0, "m/s2": 1.0, "ft/s^2": .3048},
     "charge": {"ah": 1.0, "mah": 0.001, "amp-hour": 1.0, "amphour": 1.0},
     "angle": {"deg": 1.0, "degree": 1.0, "degrees": 1.0, "°": 1.0,
@@ -109,6 +112,16 @@ for _dim, _table in _FACTORS.items():
         _DIMENSION_OF.setdefault(_suffix, _dim)
 
 
+def is_unit(text) -> bool:
+    """Whether ``text`` names a unit this module can convert."""
+    return bool(str(text).strip()) and _normalise_suffix(str(text)) in _DIMENSION_OF
+
+
+def base_unit(text) -> str:
+    """SI base unit of the dimension ``text`` belongs to, "" if none."""
+    return _BASE.get(_DIMENSION_OF.get(_normalise_suffix(str(text)), ""), "")
+
+
 class UnitError(ValueError):
     """Raised when a value cannot be parsed or the unit is inappropriate."""
 
@@ -116,44 +129,65 @@ class UnitError(ValueError):
 _NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _VALUE_RE = re.compile(rf"^\s*({_NUMBER})\s*(.*?)\s*$")
 _PROP_RE = re.compile(rf"^\s*({_NUMBER})\s*[xX*]\s*({_NUMBER})\s*(.*?)\s*$")
+_THOUSANDS_RE = re.compile(r"^[-+]?\d{1,3}(?:,\d{3})+(?=\D|$)")
 
 
 def _normalise_suffix(text: str) -> str:
     return text.strip().lower().replace("·", ".").replace(" ", "")
 
 
-def parse(text, target_unit="", default=None):
-    """Parse a user-entered quantity into SI (or into ``target_unit``'s dimension).
+def _finite(value: float, raw) -> float:
+    if not math.isfinite(value):
+        raise UnitError(f"'{raw}' is not a finite number.")
+    return value
 
-    ``target_unit`` names the unit a bare number is assumed to be in -- normally
-    the SI base unit for that dimension. A blank or unparsable input returns
-    ``default``; pass ``default=None`` and check for ``None`` to detect "missing".
+
+def is_blank(value) -> bool:
+    """Whether an input was left empty. An entered 0 is a value, not a blank."""
+    return value is None or not str(value).strip()
+
+
+def parse(text, target_unit="", default=None):
+    """Parse a user-entered quantity into the SI base unit of a dimension.
+
+    ``target_unit`` selects the dimension and should be its SI base unit: a bare
+    number is returned unchanged, a suffixed one is converted to the base unit.
+    A blank input returns ``default``; pass ``default=None`` and check for
+    ``None`` to detect "missing". Text that is not a finite number with a
+    suitable unit raises :class:`UnitError`.
     """
     if text is None:
         return default
     if isinstance(text, (int, float)):
-        return float(text)
+        return _finite(float(text), text)
 
     raw = str(text).strip()
     if not raw:
         return default
+    thousands = _THOUSANDS_RE.match(raw)
+    if thousands:
+        raw = thousands.group(0).replace(",", "") + raw[thousands.end():]
 
     dimension = _DIMENSION_OF.get(_normalise_suffix(target_unit), "dimensionless")
 
     # "10x4.7" style propeller sizes: take the diameter, in inches by default.
     prop = _PROP_RE.match(raw)
     if prop and dimension == "length":
-        suffix = _normalise_suffix(prop.group(3)) or "in"
+        suffix = _normalise_suffix(prop.group(3))
+        if not suffix and float(prop.group(1)) < 1.0:
+            raise UnitError(f"Add a unit to '{raw}': propeller sizes without one "
+                            "are read as inches.")
+        suffix = suffix or "in"
         factor = _FACTORS["length"].get(suffix)
         if factor is None:
             raise UnitError(f"Unknown length unit '{prop.group(3)}' in '{raw}'.")
-        return float(prop.group(1)) * factor
+        return _finite(float(prop.group(1)) * factor, raw)
 
     match = _VALUE_RE.match(raw)
     if not match:
         raise UnitError(f"Could not read a number from '{raw}'.")
 
-    value = float(match.group(1))
+    value = _finite(float(match.group(1)), raw)
     suffix = _normalise_suffix(match.group(2))
     if not suffix:
         return value  # bare number keeps the target unit's meaning
@@ -161,9 +195,11 @@ def parse(text, target_unit="", default=None):
     table = _FACTORS.get(dimension, {})
     if dimension == "temperature" and suffix in _TEMPERATURE:
         scale, offset = _TEMPERATURE[suffix]
-        return value * scale + offset
+        return _finite(value * scale + offset, raw)
+    if dimension == "pressure" and match.group(2).startswith("mPa"):
+        return value * 1e-3  # millipascal; case is the only difference from MPa
     if suffix in table:
-        return value * table[suffix]
+        return _finite(value * table[suffix], raw)
 
     # The suffix may be valid but for a different dimension -- say so clearly
     # rather than silently ignoring it.
@@ -173,6 +209,34 @@ def parse(text, target_unit="", default=None):
             f"'{match.group(2)}' is a {other} unit but a {dimension} value is "
             f"expected here (e.g. {_BASE.get(dimension, 'SI')}).")
     raise UnitError(f"Unknown unit '{match.group(2)}' in '{raw}'.")
+
+
+def parse_any(text) -> tuple:
+    """(dimension, SI value) for a quantity whose unit says what it is."""
+    match = _VALUE_RE.match(str(text).strip())
+    suffix = _normalise_suffix(match.group(2)) if match else ""
+    dimension = _DIMENSION_OF.get(suffix) if suffix else None
+    if dimension is None:
+        raise UnitError(f"Could not identify the unit in '{text}'.")
+    return dimension, parse(text, _BASE[dimension])
+
+
+def celsius(text, default=None):
+    """Temperature in degrees Celsius; a bare number is already in Celsius."""
+    if is_blank(text):
+        return default
+    match = _VALUE_RE.match(str(text).strip())
+    value = parse(text, "K")
+    return value - 273.15 if match and match.group(2) else value
+
+
+def minutes(text, default=None):
+    """Duration in minutes; a bare number is already in minutes."""
+    if is_blank(text):
+        return default
+    match = _VALUE_RE.match(str(text).strip())
+    value = parse(text, "s")
+    return value / 60.0 if match and match.group(2) else value
 
 
 def required(inputs, key, target_unit="", label=None):
@@ -202,24 +266,35 @@ def positive(inputs, key, target_unit="", label=None, default=None):
     return value
 
 
-def fraction(inputs, key, default=None, label=None):
+def fraction(inputs, key, default=None, label=None, maximum=1.0, allow_zero=True):
     """Parse a value given either as a fraction (0.8) or a percentage (80%, 80).
 
-    Values above 1 are read as percentages, which is how efficiencies and
-    discharge limits are usually written on a spec sheet.
+    A bare value of 2 or more is read as a percentage, which is how efficiencies
+    and discharge limits are usually written on a spec sheet. A bare value
+    between 1 and 2 is refused: 1.05 could be 105% or a slip for 1.05%, and
+    guessing turns a small typing error into a factor of a hundred. The result
+    must lie between 0 and ``maximum``.
     """
+    name = label or key.replace("_", " ").capitalize()
     raw = inputs.get(key)
     if raw is None or not str(raw).strip():
         if default is None:
-            raise UnitError(f"{label or key} is required.")
+            raise UnitError(f"{name} is required.")
         return default
     text = str(raw).strip()
     is_percent = text.endswith("%")
     value = parse(text.rstrip("%"), "", None)
     if value is None:
-        raise UnitError(f"Could not read {label or key}.")
+        raise UnitError(f"Could not read {name}.")
+    if not is_percent and 1.0 < value < 2.0:
+        raise UnitError(f"{name} of {text} is ambiguous. Enter a fraction from 0 "
+                        "to 1, or a percentage with a % sign.")
     if is_percent or value > 1.0:
         value /= 100.0
+    if value < 0 or value > maximum + 1e-12 or (value == 0 and not allow_zero):
+        lower = "at least 0" if allow_zero else "above 0"
+        raise UnitError(f"{name} must be {lower} and at most {maximum * 100:g}% "
+                        f"(got {text}).")
     return value
 
 

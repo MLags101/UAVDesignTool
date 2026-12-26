@@ -2,6 +2,8 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
+# The user's own theme and recent projects must not be touched.
+os.environ["UAV_DESIGN_SETTINGS"] = os.path.join(tempfile.mkdtemp(prefix="uav-settings-"), "settings.ini")
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -29,6 +31,7 @@ class TestWorkbenchGUI(unittest.TestCase):
     def tearDown(self):
         self.workspace.shutdown()
         self.controller._dirty = False
+        self.workspace.mark_clean()
         self.view.close()
         self.view.deleteLater()
         self.app.processEvents()

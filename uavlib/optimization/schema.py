@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 
-MODEL_VERSION = "0.5.0-preview"
+MODEL_VERSION = "0.6.0-preview"
 
 
 @dataclass

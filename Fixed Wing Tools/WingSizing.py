@@ -39,7 +39,7 @@ TOOL_METADATA = {
         {"key": "load_factor", "label": "Design Load Factor (n)", "type": "number",
          "default": "1.0",
          "help": "1.0 sizes for level cruise. Use the manoeuvre limit (4-6 g) "
-                 "only when sizing structure, not planform."},
+                 "only when sizing structure, not planform.", "min": 0.1},
         {"key": "cl_max", "label": "Max Lift Coefficient", "type": "number",
          "default": "1.2", "help": "3D value, for the stall-speed check."},
         {"key": "aspect_ratio", "label": "Aspect Ratio", "type": "number",
@@ -54,7 +54,7 @@ def run(inputs):
         velocity = units.positive(inputs, "velocity", "m/s", "Cruise speed")
         altitude = units.optional(inputs, "altitude", "m", 0.0)
         cl = units.positive(inputs, "cl", "", "Cruise lift coefficient", default=0.5)
-        load_factor = units.optional(inputs, "load_factor", "", 1.0) or 1.0
+        load_factor = units.positive(inputs, "load_factor", "", "Load factor", 1.0)
         cl_max = units.positive(inputs, "cl_max", "", "CLmax", default=1.2)
         aspect_ratio = units.positive(inputs, "aspect_ratio", "", "Aspect ratio",
                                       default=8.0)

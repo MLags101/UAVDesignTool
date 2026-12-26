@@ -44,7 +44,7 @@ def run(inputs):
         dihedral_deg = units.optional(inputs, "dihedral", "deg", 0.0)
         span = units.positive(inputs, "span", "m", "Wing span")
         cl = units.positive(inputs, "cl", "", "Lift coefficient", default=0.4)
-        target = units.optional(inputs, "target_b", "", TARGET_DEFAULT) or TARGET_DEFAULT
+        target = units.positive(inputs, "target_b", "", "Target B", TARGET_DEFAULT)
 
         # B uses dihedral in DEGREES. This is the whole point of the fix: the
         # threshold of 5 comes from correlations expressed in degrees.
@@ -62,12 +62,18 @@ def run(inputs):
         r.value("Spiral parameter B", b_param, "", 2)
 
         if b_param >= target:
-            r.text(f"  SPIRALLY STABLE (B >= {target:g}).")
-            r.text("  The aircraft tends to roll its wings level unaided.")
+            if b_param < TARGET_DEFAULT:
+                r.text(f"  MEETS THE TARGET (B >= {target:g}).")
+            else:
+                r.text(f"  SPIRALLY STABLE (B >= {target:g}).")
+                r.text("  The aircraft tends to roll its wings level unaided.")
         else:
-            r.text(f"  SPIRALLY UNSTABLE (B < {target:g}).")
-            r.text("  Bank angle will slowly steepen if left untrimmed. This is")
-            r.text("  flyable and common, but demands continuous pilot attention.")
+            if b_param >= TARGET_DEFAULT:
+                r.text(f"  BELOW THE TARGET (B < {target:g}).")
+            else:
+                r.text(f"  SPIRALLY UNSTABLE (B < {target:g}).")
+                r.text("  Bank angle will slowly steepen if left untrimmed. This is")
+                r.text("  flyable and common, but demands continuous pilot attention.")
 
         # Solve backwards for what would fix it.
         r.section(f"To reach B = {target:g}")
@@ -84,12 +90,18 @@ def run(inputs):
                    "tail arm or enlarging the fin is usually the better fix.")
 
         r.section("Interpretation")
-        if b_param > 10:
+        if b_param >= 5 and b_param < target:
+            r.bullet(f"Stable by the usual rule of thumb (B of 5), but short of the "
+                     f"target of {target:g} set here.")
+        elif b_param > 10:
             r.bullet("Very stable, at the cost of strong dihedral effect. Expect "
                      "marked Dutch roll and sluggish roll response.")
-        elif b_param >= 5:
+        elif b_param >= max(5, target):
             r.bullet("Well inside the stable range. Typical of trainers and "
                      "gliders that must self-recover.")
+        elif b_param >= target:
+            r.bullet(f"Meets the target of {target:g} set here, but the usual rule of "
+                     "thumb asks for a B of 5; expect a slow spiral divergence.")
         elif b_param >= 3:
             r.bullet("Mildly unstable. Normal for sport and aerobatic models, "
                      "which trade self-levelling for roll authority.")
@@ -107,7 +119,7 @@ def run(inputs):
             "Dihedral Angle": {"value": dihedral_deg, "unit": "deg"},
         })
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

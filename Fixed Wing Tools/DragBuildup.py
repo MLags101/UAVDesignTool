@@ -26,14 +26,16 @@ TOOL_METADATA = {
         {"key": "span", "label": "Wing Span (b)", "unit": "m", "type": "number"},
         {"key": "wing_mac", "label": "Wing MAC", "unit": "m", "type": "number"},
         {"key": "wing_tc", "label": "Wing Thickness Ratio", "type": "number",
-         "default": "0.12"},
-        {"key": "fuse_length", "label": "Fuselage Length", "unit": "m", "type": "number"},
+         "default": "0.12", "min": 0.01, "max": 0.4},
+        {"key": "fuse_length", "label": "Fuselage Length", "unit": "m", "type": "number",
+         "min": 0},
         {"key": "fuse_diameter", "label": "Fuselage Width/Diameter", "unit": "m",
-         "type": "number"},
+         "type": "number", "min": 0},
         {"key": "tail_area", "label": "Total Tail Area", "unit": "m^2",
-         "type": "number", "help": "Horizontal plus vertical, exposed planform."},
+         "type": "number", "help": "Horizontal plus vertical, exposed planform.",
+         "min": 0},
         {"key": "tail_mac", "label": "Tail Mean Chord", "unit": "m", "type": "number",
-         "default": "0.12"},
+         "default": "0.12", "min": 0.001},
         {"key": "velocity", "label": "Reference Speed", "unit": "m/s", "type": "number"},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
@@ -74,11 +76,11 @@ def run(inputs):
         wing_area = units.positive(inputs, "wing_area", "m^2", "Wing area")
         span = units.positive(inputs, "span", "m", "Span")
         wing_mac = units.positive(inputs, "wing_mac", "m", "Wing MAC")
-        wing_tc = units.optional(inputs, "wing_tc", "", 0.12) or 0.12
+        wing_tc = units.positive(inputs, "wing_tc", "", "Wing thickness", 0.12)
         fuse_length = units.optional(inputs, "fuse_length", "m", 0.0)
         fuse_diameter = units.optional(inputs, "fuse_diameter", "m", 0.0)
         tail_area = units.optional(inputs, "tail_area", "m^2", 0.0)
-        tail_mac = units.optional(inputs, "tail_mac", "m", 0.12) or 0.12
+        tail_mac = units.positive(inputs, "tail_mac", "m", "Tail MAC", 0.12)
         velocity = units.positive(inputs, "velocity", "m/s", "Reference speed")
         altitude = units.optional(inputs, "altitude", "m", 0.0)
         laminar = units.fraction(inputs, "laminar", 0.3)

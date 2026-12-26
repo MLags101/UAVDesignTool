@@ -38,7 +38,7 @@ TOOL_METADATA = {
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
         {"key": "cells", "label": "Battery Cells (S)", "type": "number",
-         "default": "4"},
+         "default": "4", "min": 1},
         {"key": "chemistry", "label": "Chemistry", "type": "choice",
          "choices": ["LiPo", "Li-ion", "LiHV", "LiFePO4", "NiMH"], "default": "LiPo"},
         {"key": "capacity", "label": "Battery Capacity", "unit": "Ah",
@@ -50,7 +50,7 @@ TOOL_METADATA = {
         {"key": "esc_eff", "label": "ESC Efficiency", "type": "number",
          "default": "0.95"},
         {"key": "avionics_power", "label": "Avionics / Payload Draw", "unit": "W",
-         "type": "number", "default": "8"},
+         "type": "number", "default": "8", "min": 0},
     ],
 }
 
@@ -61,14 +61,17 @@ def run(inputs):
         frame = geometry.layout(layout_name)
         mass = units.positive(inputs, "mass", "kg", "All-up mass")
         diameter = units.positive(inputs, "rotor_diameter", "m", "Rotor diameter")
-        fm = units.optional(inputs, "figure_of_merit", "", 0.65) or 0.65
+        fm = units.positive(inputs, "figure_of_merit", "", "Figure of merit", 0.65)
         altitude = units.optional(inputs, "altitude", "m", 0.0)
         cells = int(units.positive(inputs, "cells", "", "Cell count", default=4))
         chemistry = inputs.get("chemistry") or "LiPo"
         capacity = units.positive(inputs, "capacity", "Ah", "Battery capacity")
-        dod = units.fraction(inputs, "depth_of_discharge", 0.80)
-        eta_motor = units.fraction(inputs, "motor_eff", 0.80)
-        eta_esc = units.fraction(inputs, "esc_eff", 0.95)
+        dod = units.fraction(inputs, "depth_of_discharge", 0.80,
+                             "Usable capacity", allow_zero=False)
+        eta_motor = units.fraction(inputs, "motor_eff", 0.80, "Motor efficiency",
+                                   allow_zero=False)
+        eta_esc = units.fraction(inputs, "esc_eff", 0.95, "ESC efficiency",
+                                 allow_zero=False)
         avionics = units.optional(inputs, "avionics_power", "W", 8.0)
 
         air = atmosphere.at(altitude)
@@ -95,6 +98,7 @@ def run(inputs):
         voltage = battery.nominal_voltage(cells, chemistry)
         current = total_draw / voltage
         usable_wh = battery.usable_energy(voltage, capacity, dod)
+        pack_note = battery.check_pack_mass(voltage, capacity, chemistry, mass)
         minutes = battery.endurance(usable_wh, total_draw)
 
         sag = battery.voltage_under_load(cells, capacity, current, chemistry)
@@ -151,6 +155,8 @@ def run(inputs):
                 note=f"sag {sag['sag_percent']:.1f}%")
         r.value("Estimated pack mass", battery.mass_estimate(voltage, capacity,
                                                              chemistry), "kg", 3)
+        if pack_note:
+            r.warn(pack_note)
 
         r.section("Result")
         r.value("HOVER ENDURANCE", minutes, "minutes", 1)

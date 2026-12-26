@@ -4,7 +4,6 @@ import os
 import sys
 
 
-
 def _icon_path() -> str:
     """plane.ico sits beside this script, or in _MEIPASS once frozen."""
     for base in (getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(__file__))):
@@ -18,6 +17,7 @@ def main():
     from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication
     from uav_app.controllers import ProjectController
+    from uav_app.errors import install_exception_hook
     from uav_app.models import ProjectModel
     from uav_app.theme import APP_NAME, ORG_NAME, apply_theme, load_theme_name
     from uav_app.views import MainWindow
@@ -36,8 +36,15 @@ def main():
     controller = ProjectController(view, model)
     view._controller = controller  # keep the controller alive for the app's lifetime
 
+    install_exception_hook(view)
+
     view.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    if controller.tool_workers:
+        # A tool that ignored the wait on close would abort Python's shutdown.
+        # The project is already saved, so end the process directly.
+        os._exit(code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

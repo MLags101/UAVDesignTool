@@ -1,41 +1,34 @@
 """
 Payload Mass to Weight Converter
+
+A minimal worked example of a tool; see template_tool.py for a starting point.
 """
+
+from uavlib import report, units
+from uavlib.atmosphere import G
 
 TOOL_METADATA = {
     "name": "Mass to Weight Converter",
-    "description": "Converts a payload mass (kg) into weight Force (N) assuming standard gravity.",
+    "category": "Shared / Conversion",
+    "description": "Converts a mass into the force gravity exerts on it.",
     "inputs": [
-        {"key": "mass", "label": "Payload Mass", "unit": "kg"},
-        {"key": "gravity", "label": "Gravity (Optional)", "unit": "m/s^2"}
-    ]
+        {"key": "mass", "label": "Payload Mass", "unit": "kg", "type": "number"},
+        {"key": "gravity", "label": "Gravity", "unit": "m/s^2", "type": "number",
+         "default": str(G), "help": "Leave blank for standard gravity."},
+    ],
 }
+
 
 def run(inputs):
     try:
-        # Get mass
-        mass_str = inputs.get("mass", "")
-        if not mass_str:
-            return "Error: Payload Mass is required."
-        mass = float(mass_str)
+        mass = units.positive(inputs, "mass", "kg", "Payload mass")
+        gravity = units.positive(inputs, "gravity", "m/s^2", "Gravity", default=G)
+        weight = mass * gravity
 
-        # Get gravity (default to 9.81 if empty)
-        grav_str = inputs.get("gravity", "")
-        g = float(grav_str) if grav_str.strip() else 9.81
-
-        # Calculate Weight: W = m * g
-        weight = mass * g
-
-        # Format Output
-        output = "=== Weight Calculation ===\n\n"
-        output += f"Mass (m): {mass} kg\n"
-        output += f"Gravity (g): {g} m/s^2\n"
-        output += "-" * 20 + "\n"
-        output += f"Weight (W): {weight:.2f} N\n"
-        
-        return output
-
-    except ValueError:
-        return "Error: Please enter valid numeric values."
-    except Exception as e:
-        return f"System Error: {str(e)}"
+        r = report.Report("Weight")
+        r.value("Mass", mass, "kg", 3)
+        r.value("Gravity", gravity, "m/s^2", 3)
+        r.value("Weight", weight, "N", 2)
+        return report.result(r, outputs={"Weight": {"value": weight, "unit": "N"}})
+    except units.UnitError as exc:
+        return report.error(str(exc))

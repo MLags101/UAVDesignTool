@@ -30,22 +30,22 @@ TOOL_METADATA = {
          "help": "One per line: name, current or power [, quantity] [, bec]. "
                  "Example: Servo, 0.8 A, 4, bec"},
         {"key": "propulsion_current", "label": "Propulsion Current", "unit": "A",
-         "type": "number", "help": "Peak draw from the propulsion tools."},
+         "type": "number", "help": "Peak draw from the propulsion tools.", "min": 0},
         {"key": "cells", "label": "Battery Cells (S)", "type": "number",
-         "default": "4"},
+         "default": "4", "min": 1},
         {"key": "capacity", "label": "Battery Capacity", "unit": "Ah",
-         "type": "number", "help": "Accepts mAh."},
+         "type": "number", "help": "Accepts mAh.", "min": 0},
         {"key": "pack_c_rating", "label": "Pack C Rating", "type": "number",
-         "help": "Optional."},
+         "help": "Optional.", "min": 0},
         {"key": "esc_rating", "label": "ESC Rating", "unit": "A",
-         "type": "number", "help": "Optional. Per ESC."},
+         "type": "number", "help": "Optional. Per ESC.", "min": 0},
         {"key": "esc_count", "label": "Number of ESCs", "type": "number",
-         "default": "1"},
+         "default": "1", "min": 1},
         {"key": "bec_rating", "label": "BEC Rating", "unit": "A",
          "type": "number", "default": "3",
-         "help": "Continuous rating of the 5 V supply."},
+         "help": "Continuous rating of the 5 V supply.", "min": 0},
         {"key": "bec_voltage", "label": "BEC Voltage", "unit": "V",
-         "type": "number", "default": "5"},
+         "type": "number", "default": "5", "min": 1, "max": 60},
     ],
 }
 
@@ -85,15 +85,18 @@ def parse_consumers(text, pack_voltage, bec_voltage):
         try:
             if value_text.endswith("w"):
                 power = units.parse(parts[1], "W", None)
-                current = power / supply if supply > 0 else 0.0
+                current = None if power is None else power / supply
             else:
-                current = units.parse(parts[1], "", None)
-                power = current * supply
+                current = units.parse(parts[1], "A", None)
+                power = None if current is None else current * supply
         except units.UnitError as exc:
             errors.append(f"Line {number}: {exc}")
             continue
         if current is None:
             errors.append(f"Line {number}: could not read the value.")
+            continue
+        if current < 0:
+            errors.append(f"Line {number}: current or power cannot be negative.")
             continue
 
         rows.append({"name": name, "quantity": quantity, "on_bec": on_bec,
@@ -106,10 +109,11 @@ def run(inputs):
     try:
         text = (inputs.get("consumers") or "").strip()
         cells = int(units.positive(inputs, "cells", "", "Cell count", default=4))
-        bec_voltage = units.optional(inputs, "bec_voltage", "V", 5.0) or 5.0
+        bec_voltage = units.positive(inputs, "bec_voltage", "V", "BEC voltage", 5.0)
+        propulsion = units.optional(inputs, "propulsion_current", "A", 0.0)
         pack_voltage = battery.nominal_voltage(cells, "LiPo")
 
-        if not text:
+        if not text and propulsion <= 0:
             r = report.Report("Electrical Current Budget")
             r.text("  Enter one consumer per line as:")
             r.text("")
@@ -123,11 +127,11 @@ def run(inputs):
                 r.text(f"      {line}")
             return str(r)
 
-        propulsion = units.optional(inputs, "propulsion_current", "A", 0.0)
         capacity = units.optional(inputs, "capacity", "Ah", 0.0)
         pack_c = units.optional(inputs, "pack_c_rating", "", 0.0)
         esc_rating = units.optional(inputs, "esc_rating", "A", 0.0)
-        esc_count = int(units.optional(inputs, "esc_count", "", 1) or 1)
+        esc_count = max(1, int(units.positive(inputs, "esc_count", "", "Number of ESCs",
+                                              1)))
         bec_rating = units.optional(inputs, "bec_rating", "A", 3.0)
 
         rows, errors = parse_consumers(text, pack_voltage, bec_voltage)
@@ -164,7 +168,7 @@ def run(inputs):
         r.value("Pack voltage", pack_voltage, "V", 2, note=f"{cells}S nominal")
         r.value("Propulsion current", propulsion, "A", 2)
         r.value("Direct pack loads", direct_current, "A", 3)
-        r.value("BEC loads (at 5 V)", bec_current, "A", 3)
+        r.value(f"BEC loads (at {bec_voltage:g} V)", bec_current, "A", 3)
         r.value("BEC power", bec_power, "W", 2)
         r.value("BEC draw from pack", bec_pack_current, "A", 3,
                 note="85% converter efficiency")
@@ -212,7 +216,11 @@ def run(inputs):
             r.value("Required C rate", required_c, "C", 1)
             if pack_c > 0:
                 r.value("Pack rating", pack_c, "C", 0)
-                r.text(f"  {battery.c_rating_note(required_c, pack_c)}")
+                note = battery.c_rating_note(required_c, pack_c)
+                if required_c > pack_c:
+                    r.warn(note)
+                else:
+                    r.text(f"  {note}")
             sag = battery.voltage_under_load(cells, capacity, total_pack, "LiPo",
                                              state_of_charge=0.3)
             r.value("Voltage at 30% charge", sag["loaded"], "V", 2,
@@ -221,9 +229,10 @@ def run(inputs):
             if sag["per_cell_loaded"] < 3.4:
                 r.warn("Cells drop below 3.4 V under this load on a low pack. "
                        "Expect the low-voltage alarm mid-flight.")
-            r.value("Runtime at this draw",
-                    battery.usable_energy(pack_voltage, capacity)
-                    / (total_pack * pack_voltage) * 60, "minutes", 1)
+            if total_pack > 0:
+                r.value("Runtime at this draw",
+                        battery.usable_energy(pack_voltage, capacity)
+                        / (total_pack * pack_voltage) * 60, "minutes", 1)
 
         wire = battery.recommend_wire(total_pack)
         r.blank()

@@ -15,6 +15,14 @@ def sanitize_filename(name: str) -> str:
     return cleaned[:120] or "untitled"
 
 
+def atomic_text(path: str, text: str):
+    """Write a text file through a temporary one, so a failed write keeps the old copy."""
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp_path, path)
+
+
 def default_stage_configs() -> Dict[str, List[Dict[str, Any]]]:
     return {
         "Conceptual": [
@@ -43,6 +51,33 @@ def default_stage_configs() -> Dict[str, List[Dict[str, Any]]]:
     }
 
 
+def _expect(value: Any, kind: type, what: str) -> Any:
+    if not isinstance(value, kind):
+        raise ValueError(f"This project file is damaged: {what} is not in the expected format.")
+    return value
+
+
+def _text(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def check_parameter_config(config: Any) -> List[Dict[str, Any]]:
+    """Validate a list of stage parameters and return it in canonical form."""
+    if not isinstance(config, list):
+        raise ValueError("Parameters must be a list of entries with a 'name'.")
+    cleaned, seen = [], set()
+    for entry in config:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Every parameter needs a non-empty text 'name'.")
+        name = name.strip()
+        if name in seen:
+            raise ValueError(f"Parameter '{name}' is listed twice.")
+        seen.add(name)
+        cleaned.append({**entry, "name": name, "required": bool(entry.get("required", False))})
+    return cleaned
+
+
 @dataclass
 class UAVStage:
     parameters: Dict[str, str] = field(default_factory=dict)
@@ -55,13 +90,24 @@ class UAVStage:
     def required_names(self) -> List[str]:
         return [p["name"] for p in self.parameters_config if p.get("required")]
 
+    def missing_required(self) -> List[str]:
+        """Required parameters that have no value yet."""
+        return [n for n in self.required_names()
+                if not str(self.parameters.get(n, "")).strip()]
+
+    def reopen_if_incomplete(self) -> bool:
+        """A stage cannot stay complete once its values or review are withdrawn."""
+        if self.completed and (self.missing_required() or not self.review_state):
+            self.completed = False
+            return True
+        return False
+
     def completion_ratio(self) -> float:
         """Fraction of required parameters that currently hold a value."""
         required = self.required_names()
         if not required:
             return 1.0
-        filled = sum(1 for n in required if str(self.parameters.get(n, "")).strip())
-        return filled / len(required)
+        return 1.0 - len(self.missing_required()) / len(required)
 
 
 @dataclass
@@ -88,6 +134,11 @@ class ProjectModel:
         self.json_path: Optional[str] = None
         self.data = UAVProject()
         self._migration_pending = False
+        self._stale_notes: List[str] = []
+
+    def reset(self):
+        """Forget the open project."""
+        self.__dict__.update(ProjectModel().__dict__)
 
     # ------------------------------------------------------------------ paths
     @property
@@ -125,68 +176,116 @@ class ProjectModel:
         return f"{IMAGES_DIRNAME}/{os.path.basename(dest_path)}"
 
     def note_filename(self, stage_name: str, note_name: str) -> str:
-        return sanitize_filename(f"{self.data.name}_{stage_name}_{note_name}") + ".md"
+        """File name for a note, unique within its stage.
+
+        Different note names can sanitise to the same text ("a/b" and "a_b"),
+        and Windows ignores case, so taken names get a numeric suffix.
+        """
+        stage = self.data.stages.get(stage_name)
+        taken = {str(note.get("file", "")).lower()
+                 for name, note in (stage.notes if stage else {}).items() if name != note_name}
+        base = sanitize_filename(f"{self.data.name}_{stage_name}_{note_name}")
+        candidate, counter = f"{base}.md", 1
+        while candidate.lower() in taken:
+            candidate = f"{base}_{counter}.md"
+            counter += 1
+        return candidate
 
     # --------------------------------------------------------------- lifecycle
     def create_project(self, name: str, author: str, summary: str,
                        img_path: str, project_folder: str):
-        self.data = UAVProject(name=name, author=author, summary=summary)
-        self._migration_pending = False
+        project_dir = os.path.join(project_folder, sanitize_filename(name))
+        json_path = os.path.join(project_dir, f"{sanitize_filename(name)}.json")
+        if os.path.exists(json_path):
+            raise FileExistsError(
+                f"A project named '{name}' already exists in this folder. "
+                "Open it instead, or choose another name or folder.")
 
-        self.project_dir = os.path.join(project_folder, sanitize_filename(name))
-        os.makedirs(self.project_dir, exist_ok=True)
+        # Built separately so a failure leaves the project that is open alone.
+        fresh = ProjectModel()
+        fresh.data = UAVProject(name=name, author=author, summary=summary)
+        fresh.project_dir = project_dir
+        fresh.json_path = json_path
         for folder in (*STAGE_NAMES, "Tools", IMAGES_DIRNAME):
-            os.makedirs(os.path.join(self.project_dir, folder), exist_ok=True)
+            os.makedirs(os.path.join(project_dir, folder), exist_ok=True)
 
         if img_path and os.path.exists(img_path):
-            self.data.image = self.import_asset(img_path)
+            fresh.data.image = fresh.import_asset(img_path)
 
-        self.json_path = os.path.join(self.project_dir, f"{sanitize_filename(name)}.json")
-        self.save_project()
+        fresh.save_project()
+        self.__dict__.update(fresh.__dict__)
 
     def load_project(self, json_file: str):
-        with open(json_file, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
+        """Open a project file. A file that cannot be read leaves this model untouched."""
+        try:
+            with open(json_file, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+        except (UnicodeDecodeError, RecursionError, json.JSONDecodeError) as exc:
+            raise ValueError(f"This is not a readable project file: {exc}") from exc
+
+        # Built separately so loading a second project cannot inherit anything
+        # from the first, and a malformed one cannot half-replace it.
+        fresh = ProjectModel()
+        fresh._read(loaded, os.path.abspath(json_file))
+        self.__dict__.update(fresh.__dict__)
+
+    def _read(self, loaded: Any, json_file: str):
+        _expect(loaded, dict, "the file")
         version = loaded.get("version", 1)
-        if not isinstance(version, int) or version > 3 or version < 1:
+        if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= 3:
             raise ValueError("Unsupported project schema version; use a compatible application.")
 
-        # Start from a clean project so loading a second one cannot inherit
-        # stages, tools or images from the first.
-        self.data = UAVProject()
+        # Studies and configurations are JSON too; opening one as a project
+        # would let the next save overwrite it.
+        if "vehicle" in loaded and "stages" not in loaded:
+            raise ValueError("This is an optimization study, not a project. "
+                             "Import it on the Optimization page.")
+        stages = _expect(loaded.get("stages", {}), dict, "stages")
+
         self._migration_pending = version < 3
-        self.data.optimization = loaded.get("optimization") or {"studies": [], "runs": [], "applied": []}
-        self.project_dir = os.path.dirname(os.path.abspath(json_file))
-        self.json_path = os.path.abspath(json_file)
+        self.project_dir = os.path.dirname(json_file)
+        self.json_path = json_file
 
-        self.data.name = loaded.get("name", "")
-        self.data.author = loaded.get("author", "")
-        self.data.summary = loaded.get("summary", "")
-        self.data.image = self._migrate_asset_path(loaded.get("image"))
-        self.data.tools = loaded.get("tools", []) or []
+        optimization = _expect(loaded.get("optimization") or {}, dict, "optimization")
+        self.data.optimization = {**optimization, **{
+            key: _expect(optimization.get(key) or [], list, f"optimization {key}")
+            for key in ("studies", "runs", "applied")}}
+        self.data.name = _text(loaded.get("name"))
+        self.data.author = _text(loaded.get("author"))
+        self.data.summary = _text(loaded.get("summary"))
+        self.data.image = self._migrate_asset_path(_text(loaded.get("image")) or None)
+        self.data.tools = [_expect(tool, dict, "a tool")
+                           for tool in _expect(loaded.get("tools") or [], list, "tools")]
 
-        defaults = default_stage_configs()
         for stage_name in STAGE_NAMES:
-            stage_data = (loaded.get("stages") or {}).get(stage_name)
+            stage_data = _expect(stages.get(stage_name) or {}, dict, stage_name)
             if not stage_data:
                 continue
 
             # Older files may omit the config entirely; fall back to defaults.
-            param_config = stage_data.get("parameters_config") or defaults[stage_name]
+            # An empty list is a deliberate choice and is kept.
+            param_config = stage_data.get("parameters_config")
+            if param_config is None:
+                param_config = default_stage_configs()[stage_name]
 
             images = []
-            for img in stage_data.get("images", []) or []:
-                path = self._migrate_asset_path(img.get("path", ""), stage_name)
+            for img in _expect(stage_data.get("images") or [], list, f"{stage_name} images"):
+                _expect(img, dict, f"a {stage_name} image")
+                path = self._migrate_asset_path(_text(img.get("path")), stage_name)
                 if path:
-                    images.append({"path": path, "caption": img.get("caption", "")})
+                    images.append({"path": path, "caption": _text(img.get("caption"))})
 
+            parameters = _expect(stage_data.get("parameters") or {}, dict, f"{stage_name} parameters")
+            notes = _expect(stage_data.get("notes") or {}, dict, f"{stage_name} notes")
+            for note in notes.values():
+                _expect(note, dict, f"a {stage_name} note")
             self.data.stages[stage_name] = UAVStage(
-                parameters=stage_data.get("parameters", {}) or {},
+                parameters={k: _text(v) for k, v in parameters.items()},
                 images=images,
-                notes=stage_data.get("notes", {}) or {},
-                completed=stage_data.get("completed", False),
-                review_state=stage_data.get("review_state", False),
-                parameters_config=param_config,
+                notes=notes,
+                completed=bool(stage_data.get("completed", False)),
+                review_state=bool(stage_data.get("review_state", False)),
+                parameters_config=check_parameter_config(param_config),
             )
 
         self.load_note_contents()
@@ -218,11 +317,19 @@ class ProjectModel:
         """Read every note's markdown file into the in-memory model."""
         for stage_name, stage in self.data.stages.items():
             stage_dir = os.path.join(self.project_dir or "", stage_name)
+            claimed = set()
             for note_name, note in stage.notes.items():
-                note.setdefault("file", self.note_filename(stage_name, note_name))
-                md_path = os.path.join(stage_dir, note["file"])
+                # Keep notes inside their stage folder whatever the file says.
+                stored = os.path.basename(_text(note.get("file")).replace("\\", "/"))
+                source = stored or self.note_filename(stage_name, note_name)
+                note["file"] = source
+                if source.lower() in claimed:
+                    # Saved by a version that let two notes share one file.
+                    note["file"] = self.note_filename(stage_name, note_name)
+                claimed.add(note["file"].lower())
+                md_path = os.path.join(stage_dir, source)
                 if os.path.exists(md_path):
-                    with open(md_path, "r", encoding="utf-8") as f:
+                    with open(md_path, "r", encoding="utf-8", errors="replace") as f:
                         note["content"] = f.read()
                 else:
                     note.setdefault("content", "")
@@ -244,10 +351,9 @@ class ProjectModel:
             # Note text lives on disk as markdown; the controller syncs the
             # editors into the model before we get here.
             for note_name, note in stage.notes.items():
-                note.setdefault("file", self.note_filename(stage_name, note_name))
-                md_path = os.path.join(stage_dir, note["file"])
-                with open(md_path, "w", encoding="utf-8") as f:
-                    f.write(note.get("content", ""))
+                if not note.get("file"):
+                    note["file"] = self.note_filename(stage_name, note_name)
+                atomic_text(os.path.join(stage_dir, note["file"]), note.get("content", ""))
 
         save_data = {
             "version": 3,
@@ -277,24 +383,47 @@ class ProjectModel:
 
         # Write via a temp file so an interrupted save cannot truncate the
         # existing project file.
-        tmp_path = self.json_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(save_data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp_path, self.json_path)
+        atomic_text(self.json_path, json.dumps(save_data, indent=2, ensure_ascii=False))
         self._migration_pending = False
+        self._remove_stale_notes()
+
+    def _remove_stale_notes(self):
+        """Delete files of removed notes, once the saved project no longer names them."""
+        in_use = {os.path.normcase(os.path.join(self.project_dir or "", stage_name, note["file"]))
+                  for stage_name, stage in self.data.stages.items()
+                  for note in stage.notes.values()}
+        for path in self._stale_notes:
+            if os.path.normcase(path) not in in_use and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass  # A leftover file is better than failing the save.
+        self._stale_notes.clear()
+
+    def rename_note(self, stage_name: str, old_name: str, new_name: str):
+        """Rename a note, keeping its position. The old file goes at the next save."""
+        stage = self.data.stages[stage_name]
+        if new_name in stage.notes:
+            raise ValueError(f"A note called '{new_name}' already exists.")
+        note = stage.notes[old_name]
+        renamed = {"file": self.note_filename(stage_name, new_name),
+                   "content": note.get("content", "")}
+        self._retire(stage_name, note)
+        stage.notes = {new_name if name == old_name else name:
+                       renamed if name == old_name else value
+                       for name, value in stage.notes.items()}
+
+    def _retire(self, stage_name: str, note: Dict[str, str]):
+        if note.get("file"):
+            self._stale_notes.append(
+                os.path.join(self.project_dir or "", stage_name, note["file"]))
 
     def delete_note(self, stage_name: str, note_name: str):
-        """Drop a note from the model and remove its markdown file."""
+        """Drop a note from the model. Its markdown file goes at the next save."""
         stage = self.data.stages.get(stage_name)
         if not stage or note_name not in stage.notes:
             return
-        note = stage.notes.pop(note_name)
-        md_path = os.path.join(self.project_dir or "", stage_name, note.get("file", ""))
-        if note.get("file") and os.path.exists(md_path):
-            try:
-                os.remove(md_path)
-            except OSError:
-                pass  # Leaving a stale file behind is better than failing the delete.
+        self._retire(stage_name, stage.notes.pop(note_name))
 
     def update_project_description(self, name: str, author: str, summary: str):
         self.data.name = name

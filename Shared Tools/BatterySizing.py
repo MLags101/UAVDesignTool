@@ -28,18 +28,18 @@ TOOL_METADATA = {
         {"key": "capacity", "label": "Total Capacity", "unit": "Ah",
          "type": "number", "help": "Accepts mAh, e.g. '5000 mAh'."},
         {"key": "c_rating", "label": "Pack C Rating", "type": "number",
-         "help": "Continuous rating from the label. Optional."},
+         "help": "Continuous rating from the label. Optional.", "min": 0},
         {"key": "cruise_power", "label": "Cruise / Hover Power", "unit": "W",
          "type": "number", "help": "Steady draw from the propulsion tools."},
         {"key": "peak_power", "label": "Peak Power", "unit": "W",
-         "type": "number", "help": "Full-throttle draw. Optional."},
+         "type": "number", "help": "Full-throttle draw. Optional.", "min": 0},
         {"key": "depth_of_discharge", "label": "Usable Capacity", "unit": "%",
          "type": "number", "default": "80"},
         {"key": "pack_mass", "label": "Measured Pack Mass", "unit": "kg",
-         "type": "number", "help": "Optional. Blank uses an estimate."},
+         "type": "number", "help": "Optional. Blank uses an estimate.", "min": 0},
         {"key": "wire_length", "label": "Main Wire Run", "unit": "m",
          "type": "number", "default": "0.3",
-         "help": "Total there-and-back length of the main power leads."},
+         "help": "Total there-and-back length of the main power leads.", "min": 0},
     ],
 }
 
@@ -48,12 +48,13 @@ def run(inputs):
     try:
         chemistry = inputs.get("chemistry") or "LiPo"
         cells = int(units.positive(inputs, "cells", "", "Cell count", default=4))
-        parallel = int(units.optional(inputs, "parallel", "", 1) or 1)
+        parallel = int(units.positive(inputs, "parallel", "", "Parallel strings", 1))
         capacity = units.positive(inputs, "capacity", "Ah", "Capacity")
         c_rating = units.optional(inputs, "c_rating", "", 0.0)
         cruise_power = units.positive(inputs, "cruise_power", "W", "Cruise power")
         peak_power = units.optional(inputs, "peak_power", "W", 0.0)
-        dod = units.fraction(inputs, "depth_of_discharge", 0.80)
+        dod = units.fraction(inputs, "depth_of_discharge", 0.80,
+                             "Usable capacity", allow_zero=False)
         measured_mass = units.optional(inputs, "pack_mass", "kg", 0.0)
         wire_length = units.optional(inputs, "wire_length", "m", 0.3)
 
@@ -101,7 +102,11 @@ def run(inputs):
             r.value("Pack rating", c_rating, "C", 0)
             r.value("Maximum current", c_rating * capacity, "A", 1)
             r.blank()
-            r.text(f"  {battery.c_rating_note(battery.c_rate(peak_current, capacity), c_rating)}")
+            peak_c = battery.c_rate(peak_current, capacity)
+            if peak_c > c_rating:
+                r.warn(battery.c_rating_note(peak_c, c_rating))
+            else:
+                r.text(f"  {battery.c_rating_note(peak_c, c_rating)}")
 
         r.section("Voltage Sag")
         rows = []
@@ -172,7 +177,7 @@ def run(inputs):
             "Peak Current": {"value": peak_current, "unit": "A"},
         })
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

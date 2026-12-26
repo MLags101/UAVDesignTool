@@ -17,7 +17,6 @@ The input path is taken as given, rather than being guessed from the tool
 script's own location.
 """
 
-import math
 import os
 
 from uavlib import report, units
@@ -39,13 +38,13 @@ TOOL_METADATA = {
                      "CSV (.csv)"],
          "default": "SolidWorks curve (.txt)"},
         {"key": "root_chord", "label": "Root Chord", "unit": "m",
-         "type": "number", "help": "Accepts mm or inches."},
+         "type": "number", "help": "Accepts mm or inches.", "min": 0},
         {"key": "tip_chord", "label": "Tip Chord", "unit": "m", "type": "number",
-         "help": "Optional. Also writes a scaled tip section."},
+         "help": "Optional. Also writes a scaled tip section.", "min": 0},
         {"key": "te_thickness", "label": "Trailing Edge Thickness", "unit": "m",
          "type": "number", "default": "0",
          "help": "Opens a knife-edge trailing edge. 0.5-1.5 mm is typical for "
-                 "a model."},
+                 "a model.", "min": 0},
         {"key": "output_dir", "label": "Output Folder", "type": "file",
          "help": "Blank writes alongside the input file."},
         {"key": "output_name", "label": "Output Base Name", "type": "text",
@@ -140,16 +139,28 @@ def apply_trailing_edge(points, thickness_ratio):
     """Open the trailing edge by ``thickness_ratio`` of chord.
 
     The opening is tapered in from the leading edge so the section shape is
-    preserved forward; only the aft portion is displaced.
+    preserved forward; only the aft portion is displaced. The surface a point
+    belongs to comes from its place in the loop, not the sign of y: the lower
+    surface of a cambered or reflexed section often lies above the chord line.
     """
     if thickness_ratio <= 0:
         return points
     half = thickness_ratio / 2.0
+    le_index = min(range(len(points)), key=lambda i: points[i][0])
+
+    def mean_height(section):
+        return sum(y for _, y in section) / len(section) if section else 0.0
+
+    # Loops normally start along the upper surface, but some files run the
+    # other way round.
+    first_side = 1.0 if (mean_height(points[:le_index])
+                         >= mean_height(points[le_index + 1:])) else -1.0
     adjusted = []
-    for x, y in points:
+    for index, (x, y) in enumerate(points):
         # Displacement grows with x so the leading edge is untouched.
         offset = half * max(0.0, min(x, 1.0))
-        adjusted.append((x, y + offset if y >= 0 else y - offset))
+        side = first_side if index <= le_index else -first_side
+        adjusted.append((x, y + side * offset))
     return adjusted
 
 

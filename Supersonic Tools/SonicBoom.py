@@ -25,7 +25,8 @@ TOOL_METADATA = {
         {"key": "altitude", "label": "Flight Altitude", "unit": "m", "type": "number",
          "default": "11000"},
         {"key": "reflection", "label": "Ground Reflection Factor", "type": "number",
-         "default": "1.9", "help": "2.0 rigid ground; 1.8-1.9 typical terrain."},
+         "default": "1.9", "help": "2.0 rigid ground; 1.8-1.9 typical terrain.",
+         "min": 1, "max": 2},
     ] + jet_inputs.GEOMETRY_INPUTS,
 }
 

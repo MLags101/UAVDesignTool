@@ -9,8 +9,8 @@ Pareto/sensitivity/scenario studies, portable run snapshots and report provenanc
 
 See the [workbench guide](docs/optimization.md),
 [model methods](docs/optimization-methods.md), and
-[qualification status](docs/optimization-validation.md). Model `0.4.0-preview`
-adds local refinement, a consistent wing-spar check and rocket-tube buckling.
+[qualification status](docs/optimization-validation.md). The current model is
+`0.6.0-preview`; runs saved by an earlier model version stay readable.
 The preview is not yet the fully qualified major release: the published
 helicopter hover comparison and the clean-machine gate are still open.
 
@@ -72,8 +72,8 @@ open it. Extra tool folders (for example a project's `Tools/`) can be added with
 5000) and `UAV_MCP_MAX_SAMPLES` (default 2000) bound run time per call.
 
 A PyQt6 desktop application for running a UAV design programme through the
-Conceptual → Preliminary → Detail stage gates, plus 33 importable Python sizing
-tools for fixed-wing and multirotor aircraft.
+Conceptual → Preliminary → Detail stage gates, plus a library of 47 Python sizing
+tools for fixed-wing, multirotor and supersonic jet aircraft.
 
 Each project is a plain folder on disk: notes are markdown files, images are
 copied into `images/`, tools are Python scripts, and the whole thing is
@@ -116,6 +116,15 @@ MyProject/
 
 ## Application features
 
+- **Projects** — create, open and switch projects from the File menu; recent
+  projects are listed there and on the start page.
+- **Tool library** — `Ctrl+L` lists every bundled calculator by category, with
+  search. Tick the ones you want and they are copied into the project. A tool
+  already in the project is marked when its copy differs from the library, and
+  can be replaced with the current version.
+- **Optimization forms** — segment kinds, metrics, component kinds and limits are
+  dropdowns, and sweeps and uncertainty studies have their own forms. The JSON
+  is still available under Advanced.
 - **Stage gates** — each stage has configurable required/optional parameters,
   notes, images and a design-review checkbox. A stage can only be marked
   complete once every required parameter is filled and the review is confirmed;
@@ -130,16 +139,21 @@ MyProject/
 - **Results feed back** — a tool's computed values can be written straight into
   a stage's parameters, where other tools can read them.
 - **Overleaf export** — produces a zip of `main.tex` plus every referenced
-  image, ready to upload. Text is LaTeX-escaped, and the Greek letters and
-  superscripts the tools emit are translated into maths mode.
+  image, ready to upload. Text is LaTeX-escaped, the Greek letters and
+  superscripts the tools emit are translated into maths mode, and image formats
+  LaTeX cannot read are converted to PNG.
 - **Light and dark themes** — `Ctrl+Shift+T`; the choice is remembered.
 
 ### Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+N` | New project |
+| `Ctrl+O` | Open project |
+| `Ctrl+W` | Close project |
 | `Ctrl+S` | Save project |
 | `Ctrl+E` | Export to Overleaf (ZIP) |
+| `Ctrl+L` | Add tools from the library |
 | `Ctrl+T` | Import tool script |
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+Shift+T` | Toggle light/dark theme |
@@ -219,7 +233,7 @@ def run(inputs):
 | `choices` | Options for a `choice` input |
 | `unit` | Shown beside the label and used as the placeholder |
 | `default` | Value prefilled in the field |
-| `min` / `max` | Advisory range, shown as a hint |
+| `min` / `max` | Allowed range in the input's own unit; values outside it are refused |
 | `help` | Tooltip text |
 
 Values reach `run()` as strings. `uavlib.units` parses them with an optional
@@ -244,7 +258,8 @@ button, which is how one tool's results become another's inputs.
 Tools that need instance state can instead subclass
 `uav_app.tool_base.UAVTool`; both styles are supported.
 
-Import a tool with `File ▸ Import Tool Script`. The script is copied into the
+Add a bundled tool with `File ▸ Add Tools from Library`, or your own script with
+`File ▸ Import Tool Script`. The script is copied into the
 project's `Tools/` folder and re-read from disk on every run — edit the script
 and just press Run again.
 
@@ -288,6 +303,10 @@ Layouts covered: tricopter (servo yaw), quadcopter X, + and H-frame,
 hexacopter, Y6, octocopter and X8 over-under. Coaxial layouts are modelled with
 their shared rotor disk and ~20% interference penalty, so an X8 correctly comes
 out less efficient than a quad of the same mass — and smaller than an octo.
+
+### `Supersonic Tools/`
+
+Sixteen calculators for jets up to Mach 2; see [docs/supersonic.md](docs/supersonic.md).
 
 ### `Shared Tools/`
 
@@ -337,6 +356,3 @@ says so. Notable limits:
 - Multirotor forward-flight power ignores rotor advance-ratio effects, so treat
   speeds above ~22 m/s as indicative.
 - Dynamic stability results depend heavily on the inertia estimates.
-#   U A V D e s i g n T o o l 
- 
- 

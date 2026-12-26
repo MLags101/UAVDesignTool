@@ -14,9 +14,7 @@ Best endurance occurs at minimum power (CL = sqrt(3*CD0/k)); best range occurs
 at minimum drag (CL = sqrt(CD0/k)), which is faster.
 """
 
-import math
-
-from uavlib import aero, atmosphere, battery, plotting, propulsion, report, units
+from uavlib import aero, battery, plotting, report, units
 from uavlib.atmosphere import G
 
 TOOL_METADATA = {
@@ -38,7 +36,8 @@ TOOL_METADATA = {
          "help": "Used to check the optimum speeds are actually flyable."},
         {"key": "altitude", "label": "Cruise Altitude", "unit": "m",
          "type": "number", "default": "0"},
-        {"key": "cells", "label": "Battery Cells (S)", "type": "number", "default": "3"},
+        {"key": "cells", "label": "Battery Cells (S)", "type": "number", "default": "3",
+         "min": 1},
         {"key": "chemistry", "label": "Chemistry", "type": "choice",
          "choices": ["LiPo", "Li-ion", "LiHV", "LiFePO4", "NiMH"], "default": "LiPo"},
         {"key": "capacity", "label": "Battery Capacity", "unit": "Ah",
@@ -53,12 +52,13 @@ TOOL_METADATA = {
          "default": "0.95"},
         {"key": "avionics_power", "label": "Avionics / Payload Draw", "unit": "W",
          "type": "number", "default": "5",
-         "help": "Receiver, FPV transmitter, camera, autopilot."},
+         "help": "Receiver, FPV transmitter, camera, autopilot.", "min": 0},
         {"key": "climb_altitude", "label": "Climb Height", "unit": "m",
          "type": "number", "default": "100",
-         "help": "Energy spent climbing is unavailable for cruise."},
+         "help": "Energy spent climbing is unavailable for cruise.", "min": 0},
         {"key": "cruise_speed", "label": "Chosen Cruise Speed", "unit": "m/s",
-         "type": "number", "help": "Optional: compare against the optimum speeds."},
+         "type": "number", "help": "Optional: compare against the optimum speeds.",
+         "min": 0},
     ],
 }
 
@@ -73,10 +73,14 @@ def run(inputs):
         cells = int(units.positive(inputs, "cells", "", "Cell count", default=3))
         chemistry = inputs.get("chemistry") or "LiPo"
         capacity = units.positive(inputs, "capacity", "Ah", "Battery capacity")
-        dod = units.fraction(inputs, "depth_of_discharge", 0.80)
-        eta_prop = units.fraction(inputs, "prop_eff", 0.70)
-        eta_motor = units.fraction(inputs, "motor_eff", 0.80)
-        eta_esc = units.fraction(inputs, "esc_eff", 0.95)
+        dod = units.fraction(inputs, "depth_of_discharge", 0.80,
+                             "Usable capacity", allow_zero=False)
+        eta_prop = units.fraction(inputs, "prop_eff", 0.70,
+                                  "Propeller efficiency", allow_zero=False)
+        eta_motor = units.fraction(inputs, "motor_eff", 0.80, "Motor efficiency",
+                                   allow_zero=False)
+        eta_esc = units.fraction(inputs, "esc_eff", 0.95, "ESC efficiency",
+                                 allow_zero=False)
         avionics = units.optional(inputs, "avionics_power", "W", 5.0)
         climb_height = units.optional(inputs, "climb_altitude", "m", 100.0)
         chosen_speed = units.optional(inputs, "cruise_speed", "m/s", 0.0)
@@ -91,9 +95,15 @@ def run(inputs):
         total_wh = battery.pack_energy(voltage, capacity)
         usable_wh = battery.usable_energy(voltage, capacity, dod)
 
+        pack_note = battery.check_pack_mass(voltage, capacity, chemistry, mass)
+
         # Climbing to altitude spends energy that cruise never gets back.
         climb_energy_wh = (weight * climb_height / chain) / 3600.0
-        cruise_wh = max(0.0, usable_wh - climb_energy_wh)
+        cruise_wh = usable_wh - climb_energy_wh
+        if cruise_wh <= 0:
+            return report.error(
+                f"Climbing to {climb_height:g} m takes {climb_energy_wh:.1f} Wh, but the "
+                f"pack only holds {usable_wh:.1f} Wh usable. Nothing is left for cruise.")
 
         best_ld, cl_best = aero.ld_max(cd0, k)
         v_range = aero.speed_min_drag(mass, wing_area, cd0, k, altitude)
@@ -150,6 +160,8 @@ def run(inputs):
         r.value("Energy for cruise", cruise_wh, "Wh", 1)
         r.value("Estimated pack mass", battery.mass_estimate(voltage, capacity,
                                                              chemistry), "kg", 3)
+        if pack_note:
+            r.warn(pack_note)
 
         r.section("Efficiency Chain")
         r.table(["Stage", "Efficiency"], [
@@ -194,6 +206,9 @@ def run(inputs):
             case = performance(chosen_speed)
             r.section("At Your Chosen Speed")
             r.dual("Cruise speed", chosen_speed, "m/s", "mph", 2)
+            if chosen_speed < v_stall:
+                r.warn(f"This is below the stall speed of {v_stall:.1f} m/s. The "
+                       "aircraft cannot fly here, so ignore the figures below.")
             r.value("Aerodynamic power", case["aero_power"], "W", 1)
             r.value("Electrical power", case["electrical"], "W", 1)
             r.value("Current draw", case["current"], "A", 2)

@@ -21,16 +21,20 @@ TOOL_METADATA = {
         "tapered wing can be checked where it is most vulnerable."
     ),
     "inputs": [
-        {"key": "velocity", "label": "Airspeed", "unit": "m/s", "type": "number"},
-        {"key": "chord", "label": "Reference Chord (MAC)", "unit": "m", "type": "number"},
+        {"key": "velocity", "label": "Airspeed", "unit": "m/s", "type": "number",
+         "min": 0},
+        {"key": "chord", "label": "Reference Chord (MAC)", "unit": "m", "type": "number",
+         "min": 0},
         {"key": "root_chord", "label": "Root Chord", "unit": "m", "type": "number",
-         "help": "Optional. Fill in with the tip chord to check a tapered wing."},
+         "help": "Optional. Fill in with the tip chord to check a tapered wing.",
+         "min": 0},
         {"key": "tip_chord", "label": "Tip Chord", "unit": "m", "type": "number",
-         "help": "Optional. The tip stalls first, and it is where Re is lowest."},
+         "help": "Optional. The tip stalls first, and it is where Re is lowest.",
+         "min": 0},
         {"key": "altitude", "label": "Altitude", "unit": "m", "type": "number",
          "default": "0"},
         {"key": "stall_speed", "label": "Stall Speed", "unit": "m/s", "type": "number",
-         "help": "Optional. Checks Re in the landing case, the worst case."},
+         "help": "Optional. Checks Re in the landing case, the worst case.", "min": 0},
     ],
 }
 
@@ -119,7 +123,7 @@ def run(inputs):
             "Cruise Airspeed": {"value": velocity, "unit": "m/s"},
         })
 
-    except units.UnitError as exc:
+    except ValueError as exc:  # UnitError included
         return report.error(str(exc))
     except Exception as exc:
         return report.error(f"executing tool: {exc}")

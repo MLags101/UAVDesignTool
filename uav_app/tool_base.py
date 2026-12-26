@@ -18,11 +18,15 @@ structured results::
      "warnings": ["Static margin is marginal"]}
 """
 
+import glob
 import importlib.util
 import os
 import sys
 import uuid
 from typing import Any, Callable, Dict, List, Tuple
+
+# Folders of calculators shipped with the app, in the order they are listed.
+TOOL_DIRS = ("Fixed Wing Tools", "Multicopter Tools", "Shared Tools", "Supersonic Tools")
 
 INPUT_TYPES = ("text", "number", "choice", "file")
 
@@ -116,6 +120,66 @@ def normalise_result(result: Any) -> Dict[str, Any]:
         "outputs": outputs,
         "warnings": [str(w) for w in (result.get("warnings") or [])],
     }
+
+
+def _number(value: float) -> str:
+    return f"{value:g}"
+
+
+def check_limits(metadata: Dict[str, Any], inputs: Dict[str, Any]) -> str:
+    """First problem with the inputs against the tool's declared limits, or "".
+
+    This is the one place ``min``/``max`` are enforced, so the desktop form and
+    the MCP server refuse the same values with the same words. Blank inputs are
+    left to the tool, which knows whether they are optional. Text that is not a
+    number is also left to it, unless a limit needs the number.
+    """
+    register_library()
+    from uavlib import units
+
+    for spec in metadata.get("inputs", []):
+        low, high = spec.get("min"), spec.get("max")
+        raw = inputs.get(spec["key"])
+        if spec["type"] == "choice" and not units.is_blank(raw) and raw not in spec["choices"]:
+            return (f"{spec['label']} must be one of: {', '.join(spec['choices'])} "
+                    f"(got {raw}).")
+        if spec["type"] != "number" or units.is_blank(raw):
+            continue
+        if low is None and high is None:
+            continue
+        # Labels such as "fraction of MAC" are descriptions, not units.
+        unit = spec["unit"] if units.is_unit(spec["unit"]) else ""
+        try:
+            value = units.parse(raw, unit)
+        except units.UnitError as exc:
+            return f"{spec['label']}: {exc}"
+        if low is not None and value < low - 1e-12:
+            limit = f"at least {_number(low)}"
+        elif high is not None and value > high + 1e-12:
+            limit = f"at most {_number(high)}"
+        else:
+            continue
+        suffix = f" {units.base_unit(unit)}" if unit and units.base_unit(unit) else ""
+        return f"{spec['label']} must be {limit}{suffix} (got {str(raw).strip()})."
+    return ""
+
+
+def run_tool(tool: "UAVTool", inputs: Dict[str, Any],
+             metadata: Dict[str, Any] = None) -> Dict[str, Any]:
+    """Check declared limits, run a tool and normalise its result."""
+    if metadata is None:
+        metadata = _validate_metadata(tool.get_metadata(), type(tool).__name__)
+    inputs = dict(inputs)
+    for spec in metadata.get("inputs", []):
+        # Accept a choice typed in a different case, as scripts and AI clients do.
+        wanted = str(inputs.get(spec["key"]) or "").strip().casefold()
+        for choice in spec["choices"]:
+            if choice.casefold() == wanted:
+                inputs[spec["key"]] = choice
+    problem = check_limits(metadata, inputs)
+    if problem:
+        return normalise_result(f"Error: {problem}")
+    return normalise_result(tool.run(inputs))
 
 
 def _validate_input(spec: Any, index: int, source: str) -> Dict[str, Any]:
@@ -259,11 +323,43 @@ class ToolManager:
         os.makedirs(os.path.dirname(destination), exist_ok=True)
         if os.path.abspath(source) == os.path.abspath(destination):
             return False
-        if os.path.isdir(destination):
-            shutil.rmtree(destination, ignore_errors=True)
-        shutil.copytree(source, destination,
+        # Copied over the old version rather than deleting it first, so a locked
+        # file cannot leave the project without a library.
+        shutil.copytree(source, destination, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         return True
+
+
+def bundled_tool_folders() -> List[str]:
+    """Folders of calculators that ship with the app and exist here."""
+    base = library_path()
+    folders = [os.path.join(base, name) for name in TOOL_DIRS]
+    return [folder for folder in folders if os.path.isdir(folder)]
+
+
+def discover_tools(folders: List[str]) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """Load every tool script in the folders.
+
+    Returns ``{file stem: {"tool", "metadata", "path"}}`` and a list of
+    problems. The first folder holding a given file name wins; names starting
+    with an underscore are helpers, not tools.
+    """
+    registry: Dict[str, Dict[str, Any]] = {}
+    problems: List[str] = []
+    for folder in folders:
+        for path in sorted(glob.glob(os.path.join(glob.escape(folder), "*.py"))):
+            identifier = os.path.splitext(os.path.basename(path))[0]
+            if identifier.startswith("_") or identifier in registry:
+                continue
+            try:
+                tool, metadata = ToolManager.load_tool_from_file(path)
+            except ToolError as exc:
+                problems.append(f"{path}: {exc}")
+                continue
+            if not metadata["category"]:
+                metadata["category"] = os.path.basename(os.path.normpath(folder))
+            registry[identifier] = {"tool": tool, "metadata": metadata, "path": path}
+    return registry, problems
 
 
 try:
@@ -286,7 +382,7 @@ try:
 
         def run(self):
             try:
-                self.result_ready.emit(normalise_result(self.tool_instance.run(self.inputs)))
+                self.result_ready.emit(run_tool(self.tool_instance, self.inputs))
             except Exception as exc:
                 self.failed.emit(f"Error executing tool: {exc}")
 

@@ -5,7 +5,7 @@ flying up to Mach 2: 16 calculators in `Supersonic Tools/` and the `supersonic`
 family in the optimization workbench. Everything is SI. Models refuse inputs above
 Mach 2 instead of extrapolating.
 
-Status: **engineering preview** (model `0.5.0-preview`). The physics is checked
+Status: **engineering preview** (model `0.6.0-preview`). The physics is checked
 against exact relations and published references (see [Validation](#validation));
 the integrated vehicle model has not been compared with flight data.
 
@@ -27,7 +27,7 @@ the integrated vehicle model has not been compared with flight data.
 | Aerothermal Skin Temperature | Stagnation, recovery and equilibrium skin temperature, soak time, material check | Eckert reference temperature + Reynolds analogy, radiation, lumped thin skin |
 | Sonic Boom | Ground overpressure, signature duration, cut-off Mach | Whitham F-function → far-field N-wave (basis of Carlson, NASA TP-1122) |
 | Supersonic Static Stability | Neutral point, static margin and C_n_beta vs Mach | Wing–tail summation, Munk body moment, Mach-dependent slopes |
-| Panel Flutter Screening | Flutter parameter, margin, minimum skin thickness | Piston theory, λ_cr = 512 (simply supported) / 636 (clamped) |
+| Panel Flutter Screening | Flutter parameter, margin, minimum skin thickness | Piston theory, λ_cr = 343 (simply supported) / 636 (clamped), wide panels |
 | Jet UAV Weight Estimate | Takeoff-mass closure, breakdown, fuel volume | Physical build-up: areal-mass skins, bending/stiffness-sized spar, engine T/W |
 
 All jet calculators share one description of the aircraft (wing, body, tails,
@@ -138,5 +138,5 @@ Pinned by `tests/test_supersonic.py`:
 
 Not yet validated: whole-aircraft drag polars against published aircraft data, the
 cycle model against a measured engine deck, and the transonic fairing. The panel
-flutter critical values (512 / 636) and Raymer's E_WD Mach coefficient should be
+flutter critical values (343 / 636) and Raymer's E_WD Mach coefficient should be
 confirmed against your reference editions before relying on them.

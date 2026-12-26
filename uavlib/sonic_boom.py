@@ -28,6 +28,8 @@ GAMMA = 1.4
 
 def lift_equivalent_area(xs, planform_cumulative, weight, mach, altitude, load_factor=1.0):
     """Equivalent area from lift, with lift spread in proportion to planform area."""
+    if mach <= 1.0:
+        raise ValueError("A sonic boom needs supersonic flight.")
     air = atmosphere.at(altitude)
     beta = math.sqrt(mach ** 2 - 1.0)
     rho_v2 = air.density * (mach * air.sound_speed) ** 2
@@ -62,6 +64,8 @@ def ground_signature(xs, areas, mach, altitude, reflection=1.9, points=160):
     """N-wave ground overpressure (Pa) and duration (s) for an equivalent area."""
     if not 1.0 < mach:
         raise ValueError("A sonic boom needs supersonic flight.")
+    if altitude <= 0:
+        raise ValueError("Altitude must be above the ground for a ground signature.")
     vehicle = atmosphere.at(altitude)
     ground = atmosphere.at(0.0)
     cutoff = ground.sound_speed / vehicle.sound_speed

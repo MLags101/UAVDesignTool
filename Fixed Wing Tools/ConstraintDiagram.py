@@ -34,12 +34,12 @@ TOOL_METADATA = {
          "type": "number", "help": "Sets the maximum allowable wing loading."},
         {"key": "v_cruise", "label": "Cruise Speed", "unit": "m/s", "type": "number"},
         {"key": "climb_rate", "label": "Required Climb Rate", "unit": "m/s",
-         "type": "number", "default": "3"},
+         "type": "number", "default": "3", "min": 0},
         {"key": "turn_radius", "label": "Sustained Turn Radius", "unit": "m",
-         "type": "number", "default": "25"},
+         "type": "number", "default": "25", "min": 0.1},
         {"key": "takeoff_distance", "label": "Takeoff Ground Roll", "unit": "m",
          "type": "number", "default": "40",
-         "help": "Leave blank for hand launch."},
+         "help": "Leave blank for hand launch.", "min": 0},
         {"key": "cd0", "label": "Parasite Drag (CD0)", "type": "number",
          "default": "0.035"},
         {"key": "aspect_ratio", "label": "Aspect Ratio", "type": "number",
@@ -59,7 +59,8 @@ def run(inputs):
         mass = units.positive(inputs, "mass", "kg", "Design mass")
         altitude = units.optional(inputs, "altitude", "m", 0.0)
         cl_max = units.positive(inputs, "cl_max", "", "CLmax", default=1.2)
-        v_stall = units.parse(inputs.get("v_stall"), "m/s", None)
+        v_stall = (None if units.is_blank(inputs.get("v_stall")) else
+                   units.positive(inputs, "v_stall", "m/s", "Required stall speed"))
         v_cruise = units.positive(inputs, "v_cruise", "m/s", "Cruise speed")
         climb_rate = units.optional(inputs, "climb_rate", "m/s", 3.0)
         turn_radius = units.optional(inputs, "turn_radius", "m", 25.0)
@@ -67,7 +68,8 @@ def run(inputs):
         cd0 = units.positive(inputs, "cd0", "", "CD0", default=0.035)
         aspect_ratio = units.positive(inputs, "aspect_ratio", "", "Aspect ratio",
                                       default=8.0)
-        eta_prop = units.optional(inputs, "prop_efficiency", "", 0.65) or 0.65
+        eta_prop = units.fraction(inputs, "prop_efficiency", 0.65,
+                                  "Propeller efficiency", allow_zero=False)
 
         air = atmosphere.at(altitude)
         rho = air.density
@@ -75,7 +77,13 @@ def run(inputs):
         oswald = aero.oswald_efficiency(aspect_ratio)
         k = aero.induced_drag_factor(aspect_ratio, oswald)
 
-        wing_loadings = [WS_MIN + (WS_MAX - WS_MIN) * i / (WS_STEPS - 1)
+        # The stall requirement caps wing loading rather than setting a P/W.
+        ws_stall = 0.5 * rho * v_stall ** 2 * cl_max if v_stall else None
+        # Widen the sweep when the limit falls outside the usual model band, so
+        # that the design point always honours the stall requirement.
+        ws_low = min(WS_MIN, 0.5 * ws_stall) if ws_stall else WS_MIN
+        ws_high = max(WS_MAX, 1.25 * ws_stall) if ws_stall else WS_MAX
+        wing_loadings = [ws_low + (ws_high - ws_low) * i / (WS_STEPS - 1)
                          for i in range(WS_STEPS)]
 
         def power_to_weight_cruise(ws):
@@ -91,10 +99,12 @@ def run(inputs):
             drag_to_weight = q * cd0 / ws + k * ws / q
             return (climb_rate + v * drag_to_weight) / eta_prop
 
+        turn_load_factor = math.sqrt(1.0 + (v_cruise ** 2 / (G * turn_radius)) ** 2)
+
         def power_to_weight_turn(ws):
             """P/W for a sustained level turn of the required radius."""
             v = v_cruise
-            load_factor = math.sqrt(1.0 + (v ** 2 / (G * turn_radius)) ** 2)
+            load_factor = turn_load_factor
             q = 0.5 * rho * v ** 2
             drag_to_weight = q * cd0 / ws + k * load_factor ** 2 * ws / q
             return drag_to_weight * v / eta_prop
@@ -112,31 +122,24 @@ def run(inputs):
             return thrust_to_weight * v_avg / eta_prop
 
         constraints = [
-            ("Cruise speed", [power_to_weight_cruise(ws) for ws in wing_loadings]),
-            (f"Climb {climb_rate:g} m/s",
-             [power_to_weight_climb(ws) for ws in wing_loadings]),
-            (f"Turn r={turn_radius:g} m",
-             [power_to_weight_turn(ws) for ws in wing_loadings]),
+            ("Cruise speed", power_to_weight_cruise),
+            (f"Climb {climb_rate:g} m/s", power_to_weight_climb),
+            (f"Turn r={turn_radius:g} m", power_to_weight_turn),
         ]
         if takeoff and takeoff > 0:
-            constraints.append((f"Takeoff {takeoff:g} m",
-                                [power_to_weight_takeoff(ws) for ws in wing_loadings]))
-
-        # The stall requirement caps wing loading rather than setting a P/W.
-        ws_stall = None
-        if v_stall and v_stall > 0:
-            ws_stall = 0.5 * rho * v_stall ** 2 * cl_max
+            constraints.append((f"Takeoff {takeoff:g} m", power_to_weight_takeoff))
 
         # The design point sits at the highest allowable wing loading (smallest
         # wing) with just enough power to satisfy every constraint there.
         ws_design = ws_stall if ws_stall else WS_MAX * 0.5
-        ws_design = max(WS_MIN, min(ws_design, WS_MAX))
-        pw_design = max(values[min(range(len(wing_loadings)),
-                                   key=lambda i: abs(wing_loadings[i] - ws_design))]
-                        for _, values in constraints)
-        driving = max(constraints,
-                      key=lambda c: c[1][min(range(len(wing_loadings)),
-                                             key=lambda i: abs(wing_loadings[i] - ws_design))])
+        at_design = [(label, curve(ws_design)) for label, curve in constraints]
+        driving = max(at_design, key=lambda item: item[1])
+        pw_design = driving[1]
+
+        # Turning at cruise speed takes load_factor times the level-flight CL.
+        q_cruise = 0.5 * rho * v_cruise ** 2
+        ws_turn = q_cruise * cl_max / turn_load_factor
+        ws_cruise = q_cruise * cl_max
 
         r = report.Report("Constraint Diagram")
         r.section("Design Conditions")
@@ -154,6 +157,10 @@ def run(inputs):
         if ws_stall:
             r.value("Wing loading limit (stall)", ws_stall, "N/m^2", 1)
             r.value("  also", units.nm2_to_ozft2(ws_stall), "oz/ft^2", 2)
+        else:
+            r.warn(f"No stall speed was given, so nothing limits the wing loading. "
+                   f"{ws_design:.0f} N/m^2 is only a placeholder; enter a required "
+                   "stall speed to size the wing.")
         r.value("Selected wing loading", ws_design, "N/m^2", 1)
         r.value("Required wing area", weight / ws_design, "m^2", 4)
         r.value("Required power loading", pw_design, "W/N", 3)
@@ -161,13 +168,21 @@ def run(inputs):
         r.value("Power to mass", pw_design * weight / mass, "W/kg", 1)
         r.value("Driving constraint", driving[0])
 
+        if ws_design > ws_cruise:
+            r.warn(f"The wing cannot fly at cruise speed: {v_cruise:g} m/s is below the "
+                   f"stall speed at {ws_design:.0f} N/m^2. Raise the cruise speed or "
+                   "lower the stall speed.")
+        elif ws_design > ws_turn:
+            r.warn(f"The {turn_radius:g} m turn at cruise speed needs "
+                   f"{turn_load_factor:.1f} g and stalls the wing. It would need a wing "
+                   f"loading below {ws_turn:.0f} N/m^2; widen the turn or enlarge "
+                   "the wing.")
+
         r.section("Constraint Comparison at Design Wing Loading")
-        index = min(range(len(wing_loadings)),
-                    key=lambda i: abs(wing_loadings[i] - ws_design))
         rows = []
-        for label, values in constraints:
-            power = values[index] * weight
-            rows.append([label, f"{values[index]:.3f}", f"{power:.0f}",
+        for label, value in at_design:
+            power = value * weight
+            rows.append([label, f"{value:.3f}", f"{power:.0f}",
                          "<-- drives" if label == driving[0] else ""])
         r.table(["Constraint", "P/W (W/N)", "Power (W)", ""], rows)
 
@@ -208,7 +223,8 @@ def run(inputs):
         figures = []
         if plotting.available():
             try:
-                series = [(label, wing_loadings, values) for label, values in constraints]
+                series = [(label, wing_loadings, [curve(ws) for ws in wing_loadings])
+                          for label, curve in constraints]
                 figures.append(plotting.filled_region_chart(
                     "Constraint Diagram",
                     "Wing loading W/S (N/m^2)",

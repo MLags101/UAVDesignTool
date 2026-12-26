@@ -66,7 +66,7 @@ class JetAircraft:
 
     def thrust_limits(self, altitude, weight, afterburner=None, step=0.02):
         """Mach ranges where level flight is possible on thrust (Ps >= 0)."""
-        machs = [0.1 + step * i for i in range(int((MACH_LIMIT - 0.1) / step) + 1)]
+        machs = [0.1 + step * i for i in range(round((MACH_LIMIT - 0.1) / step) + 1)]
         ok = []
         for m in machs:
             try:
@@ -89,41 +89,59 @@ class JetAircraft:
         bands = self.thrust_limits(altitude, weight, afterburner)
         if not bands:
             return None
-        low = max(bands[0][0], self.stall_mach(altitude, weight))
-        thrust_cap = bands[-1][1] if bands[-1][1] < MACH_LIMIT - 1e-9 else math.inf
-        caps = {"thrust": thrust_cap, "dynamic pressure": self.q_limit_mach(altitude),
+        stall = self.stall_mach(altitude, weight)
+        caps = {"dynamic pressure": self.q_limit_mach(altitude),
                 "skin temperature": self.temperature_limit_mach(altitude),
                 f"Mach {MACH_LIMIT:g} model ceiling": MACH_LIMIT}
         limiter = min(caps, key=caps.get)
-        high = caps[limiter]
-        if high < low:
+        cap = caps[limiter]
+        # Only the parts of each thrust band inside the stall and airframe
+        # limits are flyable; a cap can fall in the gap between two bands.
+        usable = [(max(lo, stall), min(hi, cap)) for lo, hi in bands
+                  if max(lo, stall) <= min(hi, cap)]
+        if not usable:
             return None
-        return {"altitude": altitude, "min_mach": low, "max_mach": high, "limited_by": limiter,
-                "transonic_gap": len(bands) > 1,
-                "low_limited_by": "stall" if low > bands[0][0] else "thrust"}
+        low, high = usable[0][0], usable[-1][1]
+        return {"altitude": altitude, "min_mach": low, "max_mach": high,
+                "limited_by": limiter if high >= cap - 1e-9 else "thrust",
+                "transonic_gap": len(usable) > 1,
+                "low_limited_by": "stall" if low == stall else "thrust"}
 
     # -------------------------------------------------------------- climb
     def energy_climb(self, weight, final_altitude, final_mach, start_altitude=0.0,
                      start_mach=0.3, objective="time", afterburner=None, step_he=250.0):
         """Rutowski climb: at each energy height pick the altitude that maximises
-        Ps (minimum time) or Ps / fuel flow (minimum fuel)."""
+        Ps (minimum time) or Ps / fuel flow (minimum fuel).
+
+        The path stays above the start altitude and inside the stall, Mach,
+        dynamic-pressure and temperature limits. The energy method treats a zoom
+        or dive at constant energy as free, so the last path point is the target
+        itself, reached from the final energy height without further cost."""
         def energy(h, m):
             return h + (m * self.air(h).sound_speed) ** 2 / (2 * G)
 
         he0, he1 = energy(start_altitude, start_mach), energy(final_altitude, final_mach)
         if he1 <= he0:
             raise ValueError("Final energy height must exceed the start.")
+        def mach_cap(h):
+            return min(MACH_LIMIT, self.q_limit_mach(h), self.temperature_limit_mach(h))
+
+        if final_mach > mach_cap(final_altitude) + 1e-9:
+            raise ValueError(
+                f"The target Mach {final_mach:.2f} at {final_altitude:.0f} m exceeds the "
+                f"aircraft's Mach {mach_cap(final_altitude):.2f} limit there.")
         path, time, fuel, distance = [], 0.0, 0.0, 0.0
         he = he0
         while he < he1 - 1e-6:
             best = None
             for k in range(41):
-                h = min(he, final_altitude * 1.05 + 500) * k / 40
+                top = max(min(he, final_altitude * 1.05 + 500), start_altitude)
+                h = start_altitude + (top - start_altitude) * k / 40
                 v2 = 2 * G * (he - h)
                 if v2 <= 0:
                     continue
                 m = math.sqrt(v2) / self.air(h).sound_speed
-                if m > MACH_LIMIT or m < self.stall_mach(h, weight) * 1.1:
+                if m > mach_cap(h) or m < self.stall_mach(h, weight) * 1.1:
                     continue
                 try:
                     ps = self.excess_power(m, h, weight, 1.0, afterburner)
@@ -144,6 +162,9 @@ class JetAircraft:
             distance += m * self.air(h).sound_speed * dt
             path.append({"energy_height": he, "altitude": h, "mach": m, "ps": ps, "time": time})
             he += dhe
+        path.append({"energy_height": he1, "altitude": final_altitude, "mach": final_mach,
+                     "ps": self.excess_power(final_mach, final_altitude, weight, 1.0, afterburner),
+                     "time": time})
         return {"time": time, "fuel": fuel, "distance": distance, "path": path}
 
     # ------------------------------------------------------------- cruise
@@ -166,10 +187,16 @@ class JetAircraft:
         """Range (m) and time (s) burning ``fuel`` kg at constant Mach and altitude."""
         distance = time = 0.0
         mass = weight / G
+        if not 0 < fuel < mass:
+            raise ValueError(f"Cruise fuel must be above zero and below the aircraft "
+                             f"mass ({mass:.1f} kg).")
         dm = fuel / steps
         velocity = mach * self.air(altitude).sound_speed
         for _ in range(steps):
-            flow, _d, _cl = self.cruise_fuel_flow(mach, altitude, (mass - dm / 2) * G, afterburner)
+            flow, _d, cl = self.cruise_fuel_flow(mach, altitude, (mass - dm / 2) * G, afterburner)
+            if cl > self.cl_max:
+                raise ValueError(f"Cruise at Mach {mach:.2f}, {altitude:.0f} m needs a lift "
+                                 f"coefficient of {cl:.2f}, above CLmax {self.cl_max:.2f}.")
             if flow is None:
                 raise ValueError(f"Thrust is insufficient to cruise at Mach {mach:.2f}, {altitude:.0f} m.")
             dt = dm / flow

@@ -23,9 +23,9 @@ TOOL_METADATA = {
         {"key": "ramps", "label": "Number of Ramps", "type": "choice",
          "choices": ["1", "2", "3", "0"], "default": "1"},
         {"key": "subsonic_recovery", "label": "Subsonic Diffuser Recovery", "type": "number",
-         "default": "0.97"},
+         "default": "0.97", "min": 0.5, "max": 1},
         {"key": "mass_flow", "label": "Engine Air Mass Flow", "unit": "kg/s", "type": "number",
-         "help": "Leave blank to use the engine below at the design point."},
+         "help": "Leave blank to use the engine below at the design point.", "min": 0},
     ] + [spec for spec in jet_inputs.ENGINE_INPUTS if spec["key"] not in ("inlet",)],
 }
 

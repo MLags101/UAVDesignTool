@@ -17,15 +17,18 @@ TOOL_METADATA = {
         "Mach to 2.0, with the leading-edge regime at each Mach number."
     ),
     "inputs": [
-        {"key": "aspect_ratio", "label": "Aspect Ratio", "type": "number", "default": "2.5"},
+        {"key": "aspect_ratio", "label": "Aspect Ratio", "type": "number", "default": "2.5",
+         "min": 0.5, "max": 12},
         {"key": "le_sweep", "label": "Leading-Edge Sweep", "unit": "deg", "type": "number",
-         "default": "45"},
-        {"key": "taper", "label": "Taper Ratio", "type": "number", "default": "0.25"},
+         "default": "45", "min": 0, "max": 79},
+        {"key": "taper", "label": "Taper Ratio", "type": "number", "default": "0.25",
+         "min": 0, "max": 1},
         {"key": "suction", "label": "Supersonic Leading-Edge Suction", "type": "number",
          "default": "0.25", "help": "Fraction of suction kept with a subsonic leading edge: "
-                                    "sharp edges 0.1-0.3, rounded 0.5+."},
+                                    "sharp edges 0.1-0.3, rounded 0.5+.",
+         "min": 0, "max": 1},
         {"key": "ac_supersonic", "label": "Supersonic Aerodynamic Centre", "unit": "x/MAC",
-         "type": "number", "default": "0.45"},
+         "type": "number", "default": "0.45", "min": 0.25, "max": 0.6},
         {"key": "design_mach", "label": "Design Mach", "type": "number", "default": "1.6"},
     ],
 }

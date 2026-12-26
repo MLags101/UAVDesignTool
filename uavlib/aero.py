@@ -6,6 +6,7 @@ correction is conventional, it is applied and noted.
 """
 
 import math
+from functools import lru_cache
 
 from . import atmosphere as atm
 from .atmosphere import G
@@ -61,11 +62,21 @@ def cl_required(mass: float, wing_area: float, velocity: float,
 
 
 # ------------------------------------------------------------------ drag
-def oswald_efficiency(aspect_ratio: float, sweep_qc_deg: float = 0.0) -> float:
+def leading_edge_sweep(sweep_qc_deg: float, aspect_ratio: float,
+                       taper: float = 1.0) -> float:
+    """Leading-edge sweep of a trapezoidal wing from its quarter-chord sweep, deg."""
+    return math.degrees(math.atan(
+        math.tan(math.radians(sweep_qc_deg))
+        + (1.0 - taper) / (aspect_ratio * (1.0 + taper))))
+
+
+def oswald_efficiency(aspect_ratio: float, sweep_le_deg: float = 0.0) -> float:
     """Estimated Oswald span efficiency factor.
 
-    Raymer's straight-wing correlation, with the swept-wing form used past 30
-    degrees. Typical RC values land between 0.75 and 0.85.
+    Raymer gives a straight-wing correlation and one for leading-edge sweep
+    above 30 degrees. The two do not meet, so between 0 and 30 degrees the
+    result is interpolated, as Raymer advises, instead of jumping at 30.
+    Typical RC values land between 0.75 and 0.85.
 
     The correlation was fitted around transport aspect ratios (6-10) and grows
     increasingly conservative above AR 12 -- a well-built tapered sailplane wing
@@ -74,11 +85,17 @@ def oswald_efficiency(aspect_ratio: float, sweep_qc_deg: float = 0.0) -> float:
     """
     if aspect_ratio <= 0:
         raise ValueError("Aspect ratio must be greater than zero.")
-    if sweep_qc_deg <= 30.0:
-        e = 1.78 * (1.0 - 0.045 * aspect_ratio ** 0.68) - 0.64
+    sweep = abs(sweep_le_deg)
+    ar_term = 1.0 - 0.045 * aspect_ratio ** 0.68
+
+    def swept(angle):
+        return 4.61 * ar_term * math.cos(math.radians(angle)) ** 0.15 - 3.1
+
+    straight = 1.78 * ar_term - 0.64
+    if sweep >= 30.0:
+        e = swept(sweep)
     else:
-        e = 4.61 * (1.0 - 0.045 * aspect_ratio ** 0.68) \
-            * math.cos(math.radians(sweep_qc_deg)) ** 0.15 - 3.1
+        e = straight + (swept(30.0) - straight) * sweep / 30.0
     return max(0.5, min(e, 1.0))
 
 
@@ -104,7 +121,7 @@ def skin_friction_coefficient(reynolds: float, laminar_fraction: float = 0.0) ->
     Prandtl-Schlichting correlation. Small models can hold a lot of laminar
     run, so ``laminar_fraction`` matters more here than at full scale.
     """
-    re = max(reynolds, 1.0)
+    re = max(reynolds, 1000.0)  # below this neither correlation means anything
     cf_lam = 1.328 / math.sqrt(re)
     cf_turb = 0.455 / (math.log10(re) ** 2.58)
     f = max(0.0, min(laminar_fraction, 1.0))
@@ -208,16 +225,48 @@ def flap_effectiveness(chord_fraction: float, viscous: bool = True) -> float:
     return tau * 0.8 if viscous else tau
 
 
+HINGE_MOMENT_VISCOUS_FACTOR = 0.8
+
+
+@lru_cache(maxsize=256)
+def _thin_airfoil_hinge_derivatives(cf_c: float, steps: int = 2000) -> tuple:
+    """Inviscid Ch_alpha and Ch_delta per radian for a plain flap.
+
+    Integrates Glauert's thin-airfoil loading over the flap about its hinge,
+    normalised by flap chord squared. With x = (1 - cos t)/2 and the hinge at
+    t_h, the loading per radian is
+
+        alpha: 4 (1 + cos t) / sin t
+        delta: 4 [(pi - t_h)/pi (1 + cos t)/sin t
+                  + (1/pi) ln(sin((t + t_h)/2) / |sin((t - t_h)/2)|)]
+    """
+    hinge = 1.0 - cf_c
+    t_h = math.acos(1.0 - 2.0 * hinge)
+    dt = (math.pi - t_h) / steps
+    alpha = delta = 0.0
+    for i in range(steps):
+        t = t_h + (i + 0.5) * dt
+        arm_dx = (0.5 * (1.0 - math.cos(t)) - hinge) * 0.5 * math.sin(t) * dt
+        base = (1.0 + math.cos(t)) / math.sin(t)
+        alpha += 4.0 * base * arm_dx
+        delta += 4.0 * ((math.pi - t_h) / math.pi * base
+                        + math.log(math.sin(0.5 * (t + t_h))
+                                   / abs(math.sin(0.5 * (t - t_h)))) / math.pi) * arm_dx
+    return -alpha / cf_c ** 2, -delta / cf_c ** 2
+
+
 def hinge_moment_coefficient(chord_fraction: float, deflection_deg: float,
                              alpha_deg: float = 0.0) -> float:
     """Approximate hinge moment coefficient Ch.
 
-    Uses representative Ch_alpha and Ch_delta values for a plain, unbalanced
-    flap; aerodynamic balance or a sealed gap reduces these substantially.
+    Thin-airfoil Ch_alpha and Ch_delta for a plain, unbalanced flap, times 0.8
+    for viscous losses. Measured plain flaps reach about 70-80% of theory, so
+    this leans towards the larger load, which is the safe side for a servo.
+    Aerodynamic balance reduces it. Based on flap area and flap chord.
     """
-    cf_c = max(1e-6, min(float(chord_fraction), 1.0))
-    ch_alpha = -0.10 * math.sqrt(cf_c / 0.25)
-    ch_delta = -0.30 * math.sqrt(cf_c / 0.25)
+    cf_c = round(max(0.01, min(float(chord_fraction), 0.99)), 6)
+    ch_alpha, ch_delta = (HINGE_MOMENT_VISCOUS_FACTOR * value
+                          for value in _thin_airfoil_hinge_derivatives(cf_c))
     return ch_alpha * math.radians(alpha_deg) + ch_delta * math.radians(deflection_deg)
 
 
@@ -272,13 +321,20 @@ def neutral_point(x_ac_wing: float, mac: float, wing_area: float,
                   tail_efficiency: float = 0.9) -> float:
     """Stick-fixed neutral point measured from the same datum as ``x_ac_wing``.
 
-    x_np = x_ac + (a_t/a_w) * eta_t * (S_t/S_w) * l_t * (1 - de/dalpha)
+    With K = (a_t/a_w) * eta_t * (S_t/S_w) * (1 - de/dalpha), the tail's share
+    of the lift slope relative to the wing's, and ``tail_arm`` measured between
+    the two aerodynamic centres, taking moments gives
+
+        x_np = x_ac + l_t * K / (1 + K)
+
+    Dropping the (1 + K), as is sometimes done, puts the neutral point too far
+    aft and so reports more stability than the aircraft has.
     """
     if wing_area <= 0 or a_wing <= 0:
         raise ValueError("Wing area and wing lift slope must be positive.")
-    tail_term = ((a_tail / a_wing) * tail_efficiency * (tail_area / wing_area)
-                 * tail_arm * (1.0 - downwash_slope))
-    return x_ac_wing + tail_term
+    share = ((a_tail / a_wing) * tail_efficiency * (tail_area / wing_area)
+             * (1.0 - downwash_slope))
+    return x_ac_wing + tail_arm * share / (1.0 + share)
 
 
 def downwash_slope(aspect_ratio: float, lift_slope: float = None) -> float:
